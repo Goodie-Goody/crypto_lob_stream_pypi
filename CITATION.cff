@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "crypto-lob-stream: Level 2 order book and trade capture from public crypto exchange feeds"
+abstract: >-
+  Streams Level 2 order book, trade, funding, liquidation and open-interest
+  data from Binance, Binance USD-M Futures, Coinbase, OKX, OKX swap, Kraken,
+  Bybit and Bybit linear to local disk or Google Cloud Storage as Parquet,
+  with sequence-gap detection, snapshot handling and offline book
+  reconstruction.
+authors:
+  - family-names: Kalu
+    given-names: Goodness Chibueze
+    email: drkalugoodness@gmail.com
+version: 0.9.3
+date-released: 2026-12-07
+license: MIT
+repository-code: "https://github.com/Goodie-Goody/crypto_lob_stream_pypi"
+url: "https://pypi.org/project/crypto-lob-stream/"
+keywords:
+  - cryptocurrency
+  - limit order book
+  - market microstructure
+  - market data
+  - order book reconstruction

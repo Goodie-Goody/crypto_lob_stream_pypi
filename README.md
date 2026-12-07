@@ -465,12 +465,28 @@ Config is saved to `~/.crypto_lob_stream/config.json`, so credentials apply auto
 - OKX swap's `open-interest` channel payload fields (`oi`, `oiUsd`) are assumed to mirror OKX's confirmed REST response shape, per OKX's general consistency between REST and WS field naming — the WS push itself wasn't separately confirmed against a live connection. If `oiUsd` is ever absent in practice, `open_interest_value` will just come through as `None` rather than raising, but this is one to watch on first live run.
 - `binance_futures` open interest is REST-polled (default every 30s, see `open_interest_poll_interval`), not pushed over WebSocket — confirmed there is no such push stream at all on Binance Futures, not just an oversight here (even Tardis.dev, a professional data vendor, polls the identical REST endpoint themselves).
 - `reconstruct()` is opt-in, not automatic — the raw depth data is captured faithfully as-is, and nothing prunes it for you unless you call `reconstruct()` (or implement the pruning step yourself; see "LOB reconstruction" above). Querying raw `depth/` files directly without reconstruction risks exactly the ghost-level problem described there.
-- Auto-resync-on-gap only works for REST-snapshot exchanges (Binance, Binance Futures). OKX/Bybit-family exchanges log and record the gap but need a full reconnect to get a fresh socket-delivered snapshot.
+- Auto-resync-on-gap only works for REST-snapshot exchanges (Binance, Binance Futures). OKX/Bybit-family exchanges log and record the gap but need a full reconnect to get a fresh socket-delivered snapshot. Snapshots the exchange itself pushes mid-connection (its own "reset your book" signal) are stored and re-anchor gap detection from 0.9.3 on; before 0.9.3 they were dropped.
 - A genuine exchange-side gap hasn't yet been observed in live testing; the detection logic itself is validated via synthetic/mocked sequence breaks (`tests/test_integration_mocked.py`).
 - Multi-exchange mode (`exchanges=`) runs each exchange as an independent task in one process/event loop. One exchange's connection trouble doesn't affect the others, but a process-level crash takes every feed down together. For full fault isolation, separate processes per exchange are still the safer choice.
 - Binance's WebSocket infrastructure is mid-migration to routed `/public`/`/market`/`/private` paths; further changes there could affect the Binance and Binance Futures adapters.
 - Dated/quarterly futures contracts aren't supported — only perpetuals, for the three futures-capable exchanges.
 - **Kraken Futures and Coinbase's institutional perpetuals (Coinbase International Exchange) are not covered.** Both are architecturally separate platforms from the spot APIs already integrated here — different WebSocket host, different auth, different protocol entirely — rather than a different instrument category on the same API the way Binance/OKX/Bybit futures are. Coinbase's perpetuals additionally require institutional eligibility and onboarding, independent of any engineering effort. Adding either would be comparable in scope to integrating a new exchange from scratch.
+
+---
+
+## What changed in 0.9.3
+
+- **Mid-connection snapshots are kept.** Bybit and OKX can push a fresh snapshot on an open connection, meaning "reset your book". Earlier versions stored only the first snapshot per connection and dropped later ones, so later deltas could be replayed onto a stale book. They are now stored in `snapshots/` and re-anchor gap detection.
+- **Counter resets are recorded.** An update id that goes backwards with no new snapshot is written to `gaps/` with a negative `gap_size`, instead of passing silently.
+- **Exact chaining for OKX and Binance Futures.** These exchanges link messages by "previous id equals last id" (`prevSeqId`/`seqId`, `pu`/`u`), not "+1"; a gap of exactly one message is now caught.
+- **Stable Bybit trade ids.** UUID trade ids were hashed with Python's per-process-salted `hash()`, so the same trade got a different id after every restart; they now use a stable hash. Contributed by Uchenna Ejike.
+- **Writes off the event loop.** Periodic Parquet/GCS writes now run in a worker thread, so a slow write no longer pauses the WebSocket readers.
+
+---
+
+## Citing
+
+If you use this package in research, please cite it; see `CITATION.cff` (GitHub shows a "Cite this repository" button for it).
 
 ---
 
