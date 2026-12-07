@@ -1298,3 +1298,25 @@ def test_bybit_linear_funding_open_interest_liquidation_exchange_ts():
     assert funding["exchange_ts"] == 1625184323456
     assert oi["exchange_ts"] == 1625184323456
     assert liq_out[0]["exchange_ts"] == 1625184500000
+
+def test_bybit_uuid_trade_id_is_stable_across_processes():
+    """Regression: hash() is salted per process, so a UUID trade id used to
+    map to a different int after every restart. Must be identical across
+    interpreters with different hash seeds."""
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "from crypto_lob_stream.exchanges import BybitExchange;"
+        "print(BybitExchange._trade_id('5f1c9d2e-uuid-trade'))"
+    )
+    outs = set()
+    for seed in ("1", "2", "3"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        out = subprocess.run([sys.executable, "-c", code], env=env,
+                             capture_output=True, text=True, check=True)
+        outs.add(out.stdout.strip())
+    assert len(outs) == 1
+    value = int(outs.pop())
+    assert 0 <= value < 10 ** 18
