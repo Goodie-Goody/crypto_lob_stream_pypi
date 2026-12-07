@@ -570,3 +570,67 @@ def test_poll_open_interest_fetches_and_ingests(monkeypatch):
     oi = s._open_interest_buffer["binance_futures:BTCUSDT"]
     assert len(oi) == 1
     assert oi[0]["open_interest"] == 123.45
+
+def test_async_flush_writes_off_the_event_loop(tmp_path):
+    """0.9.3: a slow write must not stall the event loop that reads the
+    WebSockets. The write runs in a worker thread while the loop keeps
+    ticking."""
+    import asyncio
+    import threading
+    import time as _time
+    from unittest.mock import patch
+
+    s = LOBStreamer(assets=["BTCUSDT"], output="local",
+                    output_dir=str(tmp_path), flush_interval=1,
+                    log_dir=str(tmp_path / "logs"))
+    s._trade_buffer["binance:BTCUSDT"].append({
+        "timestamp_ms": 1, "exchange_ts": 1, "exchange": "binance",
+        "asset": "BTCUSDT", "trade_id": 1, "price": 1.0, "quantity": 1.0,
+        "buyer_maker": False,
+    })
+    seen = {}
+
+    def slow_write(*args, **kwargs):
+        seen["thread"] = threading.current_thread()
+        _time.sleep(0.3)
+        return True
+
+    async def main():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0.01)
+
+        t = asyncio.create_task(ticker())
+        with patch("crypto_lob_stream.streamer.write_local", side_effect=slow_write):
+            await s._flush_async(force=True)
+        t.cancel()
+        return ticks
+
+    ticks = asyncio.run(main())
+    assert seen["thread"] is not threading.main_thread()
+    assert ticks >= 10          # the loop kept running during the 0.3s write
+    assert s._trade_buffer["binance:BTCUSDT"] == []
+
+
+def test_failed_write_is_requeued_ahead_of_new_records(tmp_path):
+    from unittest.mock import patch
+
+    s = LOBStreamer(assets=["BTCUSDT"], output="local",
+                    output_dir=str(tmp_path), flush_interval=1,
+                    log_dir=str(tmp_path / "logs"))
+    key = "binance:BTCUSDT"
+
+    def rec(i):
+        return {"timestamp_ms": i, "exchange_ts": i, "exchange": "binance",
+                "asset": "BTCUSDT", "trade_id": i, "price": 1.0,
+                "quantity": 1.0, "buyer_maker": False}
+
+    s._trade_buffer[key].extend([rec(1), rec(2)])
+    with patch("crypto_lob_stream.streamer.write_local", return_value=False):
+        s._flush(force=True)
+    s._trade_buffer[key].append(rec(3))
+    assert [r["trade_id"] for r in s._trade_buffer[key]] == [1, 2, 3]
