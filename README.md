@@ -192,6 +192,10 @@ print(summarize(results))
   funding/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet         # futures/perps only
   liquidations/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet    # futures/perps only
   open_interest/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet   # futures/perps only
+  funding_settlements/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet  # binance_futures only
+  connections/{exchange}/ALL/YYYY-MM-DD-HHMMSS.parquet         # every connect/disconnect
+  book_ticker/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet     # only with book_ticker=True
+  raw/{exchange}/ALL/YYYY-MM-DD-HHMMSS.parquet                 # only with keep_raw=True
 ```
 
 All files are Snappy-compressed Parquet, flushed every 5 minutes by default (configurable with `--flush-interval`). Output is always partitioned by exchange first, then asset, so running multiple exchanges never collides, even for the same symbol on two different exchanges.
@@ -293,6 +297,12 @@ Matches are not written (that would be a row per update); only mismatches are pe
 | side | string | Side of the liquidated position |
 | price | float64 | |
 | quantity | float64 | |
+| order_type | string (nullable) | e.g. `LIMIT` (from 0.10.0; `binance_futures` only) |
+| time_in_force | string (nullable) | e.g. `IOC` (from 0.10.0; `binance_futures` only) |
+| order_status | string (nullable) | Binance `X`, e.g. `FILLED` (from 0.10.0; `binance_futures` only) |
+| avg_price | float64 (nullable) | Binance `ap`, average fill price (from 0.10.0) |
+| last_filled_qty | float64 (nullable) | Binance `l` (from 0.10.0) |
+| filled_qty_cum | float64 (nullable) | Binance `z`, cumulative filled quantity (from 0.10.0) |
 
 Every row is a forced position closure — the most direct real-time signal of leveraged positions getting stretched, the actual stress event rather than just a precursor to one.
 
@@ -308,6 +318,58 @@ Every row is a forced position closure — the most direct real-time signal of l
 | open_interest_value | float64 | In quote currency (e.g. USD), where the exchange provides it. `None` for `binance_futures` — see "Known limitations" |
 
 Liquidations are the fire; open interest is the fuel — the two are meant to be read together for stress research, not separately.
+
+### funding_settlements (binance_futures only, from 0.10.0)
+
+| Field | Type | Notes |
+|---|---|---|
+| timestamp_ms | int64 | Local poll time (Unix ms) |
+| exchange_ts | int64 | Settlement (funding) time |
+| exchange | string | |
+| asset | string | |
+| funding_rate | float64 | The rate actually settled |
+| mark_price | float64 (nullable) | Mark price at settlement, where provided |
+
+Polled from Binance Futures' REST funding history (default hourly, `funding_history_poll_interval`) and deduplicated on settlement time. Distinct from `funding`, which records the per-second *predicted* rate.
+
+### connections (from 0.10.0)
+
+| Field | Type | Notes |
+|---|---|---|
+| timestamp_ms | int64 | When the event happened (Unix ms) |
+| exchange | string | |
+| asset | string | Always `ALL`: one connection serves all of an exchange's assets |
+| feed | string | `main`, or `aux` for a second connection (e.g. Binance Futures' markPrice/forceOrder) |
+| event | string | `connect` or `disconnect` |
+| detail | string | The URL on connect; the reason on disconnect (an error, `closed`, or `stopped`) |
+
+Coverage and downtime, recorded in the data itself: the interval between a `disconnect` and the next `connect` is time when nothing was captured.
+
+### book_ticker (opt-in, from 0.10.0)
+
+| Field | Type | Notes |
+|---|---|---|
+| timestamp_ms | int64 | Local receive time (Unix ms) |
+| exchange_ts | int64 (nullable) | Event time — futures only; spot bookTicker carries none |
+| exchange | string | `binance` or `binance_futures` |
+| asset | string | |
+| update_id | int64 | Binance `u` |
+| bid_price, bid_qty, ask_price, ask_qty | float64 | Native best bid/offer and visible sizes |
+
+Enable with `book_ticker=True` / `--book-ticker`. It fires on every top-of-book change, so it is high volume. Top of book can also be reconstructed from `depth/`; this table is the exchange's own view of it.
+
+### raw (opt-in, from 0.10.0)
+
+| Field | Type | Notes |
+|---|---|---|
+| timestamp_ms | int64 | Local receive time (Unix ms) |
+| seq | int64 | Receive order within the process |
+| exchange | string | |
+| asset | string | Always `ALL` |
+| feed | string | `main` or `aux` |
+| payload | string | The WebSocket message exactly as received |
+
+Enable with `keep_raw=True` / `--keep-raw`. Every other table is a parsed view; this one lets you re-parse later with fields the package doesn't extract. Storage-heavy — size the disk accordingly.
 
 ---
 
@@ -453,6 +515,9 @@ Config is saved to `~/.crypto_lob_stream/config.json`, so credentials apply auto
 | resync_on_gap | bool | `True` | Auto-resnapshot on gap, where a REST endpoint is available |
 | verify_checksums | bool | `False` | See "Data integrity" above |
 | log_dir | str | `"./logs"` | Directory for rotating log files |
+| book_ticker | bool | `False` | Also capture the native bookTicker stream (Binance, Binance Futures) — see "Schemas" |
+| keep_raw | bool | `False` | Also store every message exactly as received — see "Schemas" |
+| funding_history_poll_interval | int | `3600` | Seconds between REST polls of settled funding (binance_futures) |
 
 ---
 
@@ -473,6 +538,37 @@ Config is saved to `~/.crypto_lob_stream/config.json`, so credentials apply auto
 - **Kraken Futures and Coinbase's institutional perpetuals (Coinbase International Exchange) are not covered.** Both are architecturally separate platforms from the spot APIs already integrated here — different WebSocket host, different auth, different protocol entirely — rather than a different instrument category on the same API the way Binance/OKX/Bybit futures are. Coinbase's perpetuals additionally require institutional eligibility and onboarding, independent of any engineering effort. Adding either would be comparable in scope to integrating a new exchange from scratch.
 
 ---
+
+## Coverage manifests
+
+Before sharing or downloading a capture, list exactly what it contains:
+
+```bash
+crypto-lob-stream manifest ./lob_data
+# -> ./lob_data/MANIFEST.csv          one row per file: table, exchange, asset, bytes, rows, SHA-256, first/last timestamp
+# -> ./lob_data/MANIFEST_by_day.csv   one row per UTC day x table x exchange x asset
+```
+
+```python
+from crypto_lob_stream import build_manifest, summarize_by_day, write_manifest
+rows = build_manifest("./lob_data")
+write_manifest(summarize_by_day(rows), "./by_day.json")
+```
+
+Time spans come from Parquet statistics, so building a manifest doesn't read the data itself; checksums do read each file once.
+
+---
+
+## What changed in 0.10.0
+
+- **Native `bookTicker`** (opt-in) for Binance and Binance Futures.
+- **Full liquidation fields** for Binance Futures: order type, time in force, status (`X`), average price (`ap`), last and cumulative filled quantity (`l`, `z`).
+- **Funding settlements**: the settled rate, time and mark, polled from Binance Futures' REST history.
+- **Connection log**: every WebSocket connect and disconnect, with the reason, in a `connections` table.
+- **Raw message capture** (opt-in): every message exactly as received, with receive time and order.
+- **Coverage manifests**: `crypto-lob-stream manifest DIR` writes per-file rows, sizes, SHA-256 checksums and time spans, plus a per-day summary.
+
+New tables are additive and the new liquidation columns are nullable, so existing readers and older files keep working (`compact()` fills missing columns with null).
 
 ## What changed in 0.9.3
 
