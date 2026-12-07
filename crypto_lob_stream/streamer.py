@@ -506,54 +506,103 @@ class LOBStreamer:
             (self._open_interest_buffer, OPEN_INTEREST_SCHEMA, "open_interest"),
         ]
 
-    def _flush(self, force: bool = False):
-        now = time.time()
-        if not force and (now - self._last_flush) < self.flush_interval:
-            return
+    def _take_batches(self):
+        """Detach every non-empty buffer and hand back its records.
 
-        # Full timestamp precision, not just the hour -- _heartbeat() calls
-        # this every flush_interval seconds for the life of the process, so
-        # an hour-only ts_str meant every flush within the same hour wrote
-        # to the identical filename/blob path. write_local/write_gcs both
-        # do a plain overwrite (no append), so each subsequent flush that
-        # hour silently destroyed the previous one's data -- confirmed via
-        # direct reproduction: two flushes seconds apart left only the
-        # second one's record on disk. At the default flush_interval=300,
-        # this meant only the last 5 minutes of every hour was ever
-        # actually retained. Matches the precision snapshot writes already
-        # correctly used (see _fetch_snapshot above).
-        ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S")
-        flush_time = datetime.now(timezone.utc).strftime("%H:%M UTC")
-
-        counts: dict = defaultdict(lambda: defaultdict(int))
-
+        Runs on the event-loop thread, so swapping each buffer for a fresh
+        list is atomic with respect to _ingest(): no record can be appended
+        between the copy and the reset and then lost (the race a plain
+        copy-then-clear would have once writes move to a worker thread).
+        """
+        batches = []
         for buffer, schema, prefix in self._flush_targets():
             for key in list(buffer.keys()):
                 records = buffer[key]
                 if not records:
                     continue
-                exchange_name, asset = key.split(":", 1)
-                records_copy = records[:]
-                if self.output == "local":
-                    success = write_local(
-                        records_copy, schema, self.output_dir, prefix,
-                        exchange_name, asset, ts_str,
-                    )
-                else:
-                    success = write_gcs(
-                        records_copy, schema, self.bucket, prefix,
-                        exchange_name, asset, ts_str,
-                        fallback_dir=self.fallback_dir,
-                    )
-                if success:
-                    counts[key][prefix] = len(records_copy)
-                    buffer[key] = []
+                buffer[key] = []
+                batches.append((buffer, key, records, schema, prefix))
+        return batches
 
+    def _write_batches(self, batches, ts_str):
+        """Write detached batches to disk/GCS. Safe to run in a worker
+        thread: it only touches the detached record lists. Returns
+        (counts, failed) -- failed batches are handed back to the loop
+        thread for requeueing rather than dropped."""
+        counts: dict = defaultdict(lambda: defaultdict(int))
+        failed = []
+        for batch in batches:
+            buffer, key, records, schema, prefix = batch
+            exchange_name, asset = key.split(":", 1)
+            if self.output == "local":
+                success = write_local(
+                    records, schema, self.output_dir, prefix,
+                    exchange_name, asset, ts_str,
+                )
+            else:
+                success = write_gcs(
+                    records, schema, self.bucket, prefix,
+                    exchange_name, asset, ts_str,
+                    fallback_dir=self.fallback_dir,
+                )
+            if success:
+                counts[key][prefix] = len(records)
+            else:
+                failed.append(batch)
+        return counts, failed
+
+    @staticmethod
+    def _requeue(failed):
+        """Put records from failed writes back at the front of their
+        buffers (event-loop thread), so the next flush retries them in
+        order instead of losing them."""
+        for buffer, key, records, _schema, _prefix in failed:
+            buffer[key] = records + buffer[key]
+
+    def _report(self, counts):
+        flush_time = datetime.now(timezone.utc).strftime("%H:%M UTC")
         for key, by_prefix in counts.items():
             exchange_name, asset = key.split(":", 1)
             parts = ", ".join(f"{p}: {n:,}" for p, n in by_prefix.items())
             print(f"[{flush_time}] {exchange_name}/{asset.upper():12s} {parts} | saved")
 
+    @staticmethod
+    def _flush_ts() -> str:
+        # Full timestamp precision, not just the hour -- before 0.9.2 an
+        # hour-only ts_str meant every flush within the same hour wrote to
+        # the identical path, and since writes overwrite, only the last
+        # flush of each hour survived (at flush_interval=300, the last 5
+        # minutes of every hour). See the 0.9.2 release notes.
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S")
+
+    def _flush(self, force: bool = False):
+        """Synchronous flush: used for the final flush on shutdown and by
+        callers outside the event loop. The periodic heartbeat uses
+        _flush_async() so slow writes never block the WebSocket readers."""
+        now = time.time()
+        if not force and (now - self._last_flush) < self.flush_interval:
+            return
+        batches = self._take_batches()
+        counts, failed = self._write_batches(batches, self._flush_ts())
+        self._requeue(failed)
+        self._report(counts)
+        self._last_flush = now
+
+    async def _flush_async(self, force: bool = False):
+        """Periodic flush with the Parquet/GCS writes run in a worker
+        thread. Before 0.9.3 writes ran on the event loop itself, so a slow
+        disk or GCS upload paused every WebSocket reader for its duration --
+        long enough, under load, for exchanges to drop the connection."""
+        now = time.time()
+        if not force and (now - self._last_flush) < self.flush_interval:
+            return
+        batches = self._take_batches()
+        if batches:
+            counts, failed = await asyncio.to_thread(
+                self._write_batches, batches, self._flush_ts()
+            )
+            self._requeue(failed)
+            self._report(counts)
         self._last_flush = now
 
     # ── Main loop ─────────────────────────────────────────────────────────────
@@ -737,7 +786,7 @@ class LOBStreamer:
     async def _heartbeat(self):
         while True:
             await asyncio.sleep(self.flush_interval)
-            self._flush()
+            await self._flush_async()
 
     async def _stream(self):
         if self.output == "gcs":
