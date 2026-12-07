@@ -64,6 +64,14 @@ class Exchange(ABC):
     # clock moved", which isn't a gap.
     has_sequence_ids: bool = True
 
+    # How consecutive messages chain: the next message's first_update_id
+    # must equal the previous last_update_id plus this offset. 1 for
+    # exchanges whose first_update_id is the first id *in* the message
+    # (Binance spot U/u, Bybit u). 0 for exchanges whose first_update_id is
+    # the *previous* message's id (OKX prevSeqId/seqId, Binance Futures
+    # pu/u), where continuity means an exact match, not "+1".
+    sequence_link_offset: int = 1
+
     # True when this adapter implements live order-book checksum
     # verification (see KrakenExchange below for the only current example).
     supports_checksum: bool = False
@@ -451,6 +459,7 @@ class OKXExchange(Exchange):
 
     name = "okx"
     ws_max_size = 16 * 1024 * 1024  # books snapshots can be large
+    sequence_link_offset = 0  # prevSeqId must equal the previous seqId
 
     def ws_url(self, assets: List[str]) -> str:
         return "wss://ws.okx.com:8443/ws/v5/public"
@@ -1367,6 +1376,7 @@ class BinanceFuturesExchange(BinanceExchange):
     """
 
     name = "binance_futures"
+    sequence_link_offset = 0  # pu must equal the previous u
 
     def ws_url(self, assets: List[str]) -> str:
         streams = []

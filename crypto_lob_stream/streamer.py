@@ -201,6 +201,10 @@ class LOBStreamer:
         # Gap detection state, keyed the same way.
         self._last_update_id: dict = {}
         self._last_batch_seen: dict = {}
+        # Keys whose last event was a snapshot: messages already covered by
+        # that snapshot (last_update_id <= its anchor) are expected right
+        # after it and are not a counter reset.
+        self._after_snapshot: set = set()
 
         # Tracks which (exchange, asset) keys have had their initial
         # snapshot captured, for exchanges that deliver it over the socket.
@@ -273,6 +277,7 @@ class LOBStreamer:
             key = self._key(exch.name, asset)
             self._last_update_id[key] = last_uid
             self._last_batch_seen.pop(key, None)
+            self._after_snapshot.add(key)
 
     def _store_socket_snapshot(self, exch: Exchange, asset: str, raw: dict):
         """Store a snapshot delivered over the WebSocket (e.g. Coinbase)."""
@@ -291,6 +296,7 @@ class LOBStreamer:
             key = self._key(exch.name, asset)
             self._last_update_id[key] = last_uid
             self._last_batch_seen.pop(key, None)
+            self._after_snapshot.add(key)
 
     # ── Gap detection ────────────────────────────────────────────────────────
 
@@ -303,14 +309,45 @@ class LOBStreamer:
         self._last_batch_seen[key] = batch
 
         last_seen = self._last_update_id.get(key)
-        if last_seen is not None and first_update_id > last_seen + 1:
-            gap_size = first_update_id - last_seen - 1
+
+        if last_seen is not None and last_update_id <= last_seen:
+            if key in self._after_snapshot:
+                # Message already covered by the snapshot just taken
+                # (normal for REST snapshots, which race the live stream).
+                # Keep the row; don't move the anchor backwards.
+                return
+            # The exchange's counter went backwards without a new snapshot:
+            # its sequence was reset (e.g. exchange-side restart). Record it
+            # as a gap row with a negative gap_size, so it can't pass
+            # silently, and re-anchor on the new counter.
+            record = {
+                "timestamp_ms":        int(time.time() * 1000),
+                "exchange":            exch.name,
+                "asset":               asset,
+                "expected_update_id":  last_seen + exch.sequence_link_offset,
+                "received_update_id":  first_update_id,
+                "gap_size":            first_update_id - last_seen - exch.sequence_link_offset,
+            }
+            self._gap_buffer[key].append(record)
+            if self.on_gap:
+                self.on_gap(record)
+            logger.warning(
+                f"SEQUENCE RESET {exch.name}/{asset}: update id went back from "
+                f"{last_seen} to {last_update_id} with no new snapshot"
+            )
+            self._last_update_id[key] = last_update_id
+            return
+
+        self._after_snapshot.discard(key)
+        expected = (last_seen + exch.sequence_link_offset) if last_seen is not None else None
+        if expected is not None and first_update_id > expected:
+            gap_size = first_update_id - expected
             ts = int(time.time() * 1000)
             record = {
                 "timestamp_ms":        ts,
                 "exchange":            exch.name,
                 "asset":               asset,
-                "expected_update_id":  last_seen + 1,
+                "expected_update_id":  expected,
                 "received_update_id":  first_update_id,
                 "gap_size":            gap_size,
             }
@@ -319,7 +356,7 @@ class LOBStreamer:
                 self.on_gap(record)
             logger.warning(
                 f"GAP {exch.name}/{asset}: expected update_id "
-                f"{last_seen + 1}, got {first_update_id} (missed {gap_size})"
+                f"{expected}, got {first_update_id} (missed {gap_size})"
             )
             if self.resync_on_gap and exch.snapshot_url(asset):
                 logger.info(f"Resyncing {exch.name}/{asset} via fresh snapshot after gap...")
@@ -586,7 +623,18 @@ class LOBStreamer:
                         if exch.is_socket_snapshot(raw):
                             asset = exch.socket_snapshot_asset(raw)
                             key = self._key(exch.name, asset)
-                            if asset and key not in self._snapshot_taken:
+                            if asset:
+                                if key in self._snapshot_taken:
+                                    # A second snapshot on the same
+                                    # connection means "reset your book"
+                                    # (Bybit and OKX both document this).
+                                    # Previously it was dropped, leaving
+                                    # later deltas applied to a stale base.
+                                    logger.warning(
+                                        f"Mid-connection snapshot for "
+                                        f"{exch.name}/{asset}: book reset, "
+                                        f"storing new snapshot"
+                                    )
                                 self._store_socket_snapshot(exch, asset, raw)
                                 self._snapshot_taken.add(key)
                             continue
