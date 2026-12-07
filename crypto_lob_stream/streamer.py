@@ -14,7 +14,11 @@ import websockets
 
 from .exchanges import Exchange, get_exchange
 from .schemas import (
+    BOOK_TICKER_SCHEMA,
     CHECKSUM_SCHEMA,
+    CONNECTION_SCHEMA,
+    FUNDING_SETTLEMENT_SCHEMA,
+    RAW_SCHEMA,
     DEPTH_SCHEMA,
     FUNDING_SCHEMA,
     GAP_SCHEMA,
@@ -71,6 +75,17 @@ class LOBStreamer:
         Local fallback directory used when GCS uploads fail.
     flush_interval : int
         Seconds between buffer flushes. Default 300 (5 minutes).
+    book_ticker : bool
+        Default False. Also capture the exchange's native best-bid/offer
+        stream into a book_ticker table (Binance spot and Binance Futures).
+        High volume: it fires on every top-of-book change.
+    keep_raw : bool
+        Default False. Also store every WebSocket message exactly as
+        received (with local receive time and receive order) in a raw
+        table, so the data can be re-parsed later. Storage-heavy.
+    funding_history_poll_interval : int
+        Seconds between REST polls of settled funding history (default
+        3600), for exchanges that expose it (currently binance_futures).
     open_interest_poll_interval : int
         Seconds between open-interest polls, for exchanges with no
         WebSocket push for it (currently only binance_futures -- OKX
@@ -126,6 +141,9 @@ class LOBStreamer:
         fallback_dir: str = "./lob_fallback",
         flush_interval: int = 300,
         open_interest_poll_interval: int = 30,
+        book_ticker: bool = False,
+        keep_raw: bool = False,
+        funding_history_poll_interval: int = 3600,
         on_trade: Optional[Callable] = None,
         on_depth: Optional[Callable] = None,
         on_gap: Optional[Callable] = None,
@@ -178,6 +196,11 @@ class LOBStreamer:
         self.fallback_dir = fallback_dir
         self.flush_interval = flush_interval
         self.open_interest_poll_interval = open_interest_poll_interval
+        self.book_ticker = book_ticker
+        self.keep_raw = keep_raw
+        self.funding_history_poll_interval = funding_history_poll_interval
+        for f in self.feeds:
+            f.exchange.book_ticker = book_ticker
         self.on_trade = on_trade
         self.on_depth = on_depth
         self.on_gap = on_gap
@@ -196,6 +219,14 @@ class LOBStreamer:
         self._funding_buffer: dict = defaultdict(list)
         self._liquidation_buffer: dict = defaultdict(list)
         self._open_interest_buffer: dict = defaultdict(list)
+        self._book_ticker_buffer: dict = defaultdict(list)
+        self._funding_settlement_buffer: dict = defaultdict(list)
+        self._connection_buffer: dict = defaultdict(list)
+        self._raw_buffer: dict = defaultdict(list)
+        self._raw_seq: int = 0
+        # Last settled funding time seen per key, so repeated REST polls
+        # don't write the same settlement twice.
+        self._funding_settled_seen: dict = {}
         self._last_flush: float = time.time()
 
         # Gap detection state, keyed the same way.
@@ -432,6 +463,12 @@ class LOBStreamer:
                 "side":         record["side"],
                 "price":        record["price"],
                 "quantity":     record["quantity"],
+                "order_type":      record.get("order_type"),
+                "time_in_force":   record.get("time_in_force"),
+                "order_status":    record.get("order_status"),
+                "avg_price":       record.get("avg_price"),
+                "last_filled_qty": record.get("last_filled_qty"),
+                "filled_qty_cum":  record.get("filled_qty_cum"),
             }
             self._liquidation_buffer[key].append(clean)
 
@@ -445,6 +482,34 @@ class LOBStreamer:
                 "open_interest_value":  record["open_interest_value"],
             }
             self._open_interest_buffer[key].append(clean)
+
+        elif rtype == "book_ticker":
+            clean = {
+                "timestamp_ms": record["timestamp_ms"],
+                "exchange_ts":  record.get("exchange_ts"),
+                "exchange":     exchange_name,
+                "asset":        asset,
+                "update_id":    record["update_id"],
+                "bid_price":    record["bid_price"],
+                "bid_qty":      record["bid_qty"],
+                "ask_price":    record["ask_price"],
+                "ask_qty":      record["ask_qty"],
+            }
+            self._book_ticker_buffer[key].append(clean)
+
+        elif rtype == "funding_settlement":
+            seen = self._funding_settled_seen.get(key)
+            if seen is not None and record["exchange_ts"] <= seen:
+                return
+            self._funding_settled_seen[key] = record["exchange_ts"]
+            self._funding_settlement_buffer[key].append({
+                "timestamp_ms": record["timestamp_ms"],
+                "exchange_ts":  record["exchange_ts"],
+                "exchange":     exchange_name,
+                "asset":        asset,
+                "funding_rate": record["funding_rate"],
+                "mark_price":   record.get("mark_price"),
+            })
 
     # ── Checksum verification (Kraken-style live book mirror) ───────────────
 
@@ -492,6 +557,33 @@ class LOBStreamer:
 
     # ── Flush ─────────────────────────────────────────────────────────────────
 
+    # ── Provenance: connection log and raw capture (0.10.0) ─────────────
+
+    def _log_connection(self, exchange_name: str, feed: str, event: str, detail: str):
+        self._connection_buffer[self._key(exchange_name, "ALL")].append({
+            "timestamp_ms": int(time.time() * 1000),
+            "exchange":     exchange_name,
+            "asset":        "ALL",
+            "feed":         feed,
+            "event":        event,
+            "detail":       detail,
+        })
+
+    def _capture_raw(self, exchange_name: str, feed: str, message):
+        if not self.keep_raw:
+            return
+        if isinstance(message, (bytes, bytearray)):
+            message = message.decode("utf-8", errors="replace")
+        self._raw_seq += 1
+        self._raw_buffer[self._key(exchange_name, "ALL")].append({
+            "timestamp_ms": int(time.time() * 1000),
+            "seq":          self._raw_seq,
+            "exchange":     exchange_name,
+            "asset":        "ALL",
+            "feed":         feed,
+            "payload":      message,
+        })
+
     # (buffer, schema, prefix) -- iterated generically so adding a new
     # record type (as happened with gaps/checksums/funding) doesn't require
     # repeating the same flush block again.
@@ -504,6 +596,10 @@ class LOBStreamer:
             (self._funding_buffer,  FUNDING_SCHEMA,  "funding"),
             (self._liquidation_buffer,   LIQUIDATION_SCHEMA,   "liquidations"),
             (self._open_interest_buffer, OPEN_INTEREST_SCHEMA, "open_interest"),
+            (self._book_ticker_buffer,   BOOK_TICKER_SCHEMA,   "book_ticker"),
+            (self._funding_settlement_buffer, FUNDING_SETTLEMENT_SCHEMA, "funding_settlements"),
+            (self._connection_buffer,    CONNECTION_SCHEMA,    "connections"),
+            (self._raw_buffer,           RAW_SCHEMA,           "raw"),
         ]
 
     def _take_batches(self):
@@ -618,6 +714,8 @@ class LOBStreamer:
         reconnect_delay = 5
 
         while True:
+            connected = False
+            reason = "closed"
             try:
                 logger.info(f"Connecting to {exch.name} WebSocket...")
                 async with websockets.connect(
@@ -626,6 +724,8 @@ class LOBStreamer:
                     logger.info(
                         f"[{exch.name}] Connected. Streaming: {[a.upper() for a in assets]}"
                     )
+                    connected = True
+                    self._log_connection(exch.name, "main", "connect", url)
                     reconnect_delay = 5
 
                     for msg in subscribe_msgs:
@@ -642,6 +742,7 @@ class LOBStreamer:
                         logger.info(f"[{exch.name}] Processing live stream (snapshot via socket).")
 
                     async for message in ws:
+                        self._capture_raw(exch.name, "main", message)
                         if message == "pong" or message == "ping":
                             continue
                         try:
@@ -691,9 +792,15 @@ class LOBStreamer:
                         for record in exch.parse_message(raw):
                             self._ingest(exch.name, exch, record)
 
+            except asyncio.CancelledError:
+                reason = "stopped"
+                raise
             except Exception as e:
+                reason = f"{type(e).__name__}: {e}"
                 logger.error(f"[{exch.name}] Stream error: {e}. Reconnecting in {reconnect_delay}s...")
             finally:
+                if connected:
+                    self._log_connection(exch.name, "main", "disconnect", reason)
                 # Allow snapshots to be re-taken on reconnect, for this feed only.
                 self._snapshot_taken = {
                     k for k in self._snapshot_taken if not k.startswith(f"{exch.name}:")
@@ -716,18 +823,23 @@ class LOBStreamer:
         reconnect_delay = 5
 
         while True:
+            connected = False
+            reason = "closed"
             try:
                 logger.info(f"[{exch.name}] Connecting to auxiliary WebSocket...")
                 async with websockets.connect(
                     url, ping_interval=180, max_size=exch.ws_max_size
                 ) as ws:
                     logger.info(f"[{exch.name}] Auxiliary connection established.")
+                    connected = True
+                    self._log_connection(exch.name, "aux", "connect", url)
                     reconnect_delay = 5
 
                     for msg in subscribe_msgs:
                         await ws.send(json.dumps(msg))
 
                     async for message in ws:
+                        self._capture_raw(exch.name, "aux", message)
                         if message == "pong" or message == "ping":
                             continue
                         try:
@@ -739,11 +851,18 @@ class LOBStreamer:
                         for record in exch.parse_aux_message(raw):
                             self._ingest(exch.name, exch, record)
 
+            except asyncio.CancelledError:
+                reason = "stopped"
+                raise
             except Exception as e:
+                reason = f"{type(e).__name__}: {e}"
                 logger.error(
                     f"[{exch.name}] Auxiliary stream error: {e}. "
                     f"Reconnecting in {reconnect_delay}s..."
                 )
+            finally:
+                if connected:
+                    self._log_connection(exch.name, "aux", "disconnect", reason)
 
             await asyncio.sleep(reconnect_delay)
             reconnect_delay = min(reconnect_delay * 2, 60)
@@ -783,6 +902,34 @@ class LOBStreamer:
             await asyncio.gather(*[self._poll_open_interest(exch, a) for a in polled_assets])
             await asyncio.sleep(self.open_interest_poll_interval)
 
+    async def _poll_funding_history(self, exch: Exchange, asset: str):
+        """Fetch settled funding history once via REST and ingest any
+        settlements not seen before (deduplicated in _ingest)."""
+        url = exch.funding_history_url(asset)
+        if not url:
+            return
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status != 200:
+                        logger.error(f"Funding history HTTP {resp.status} for {exch.name}/{asset}")
+                        return
+                    raw = await resp.json()
+        except Exception as e:
+            logger.error(f"Funding history fetch failed for {exch.name}/{asset}: {e}")
+            return
+        for record in sorted(exch.parse_funding_history(asset, raw), key=lambda r: r["exchange_ts"]):
+            self._ingest(exch.name, exch, record)
+
+    async def _poll_funding_history_loop(self, feed: _Feed):
+        exch = feed.exchange
+        polled = [a for a in feed.assets if exch.funding_history_url(a)]
+        if not polled:
+            return
+        while True:
+            await asyncio.gather(*[self._poll_funding_history(exch, a) for a in polled])
+            await asyncio.sleep(self.funding_history_poll_interval)
+
     async def _heartbeat(self):
         while True:
             await asyncio.sleep(self.flush_interval)
@@ -798,6 +945,8 @@ class LOBStreamer:
                 tasks.append(self._stream_aux_feed(f))
             if any(f.exchange.open_interest_url(a) for a in f.assets):
                 tasks.append(self._poll_open_interest_loop(f))
+            if any(f.exchange.funding_history_url(a) for a in f.assets):
+                tasks.append(self._poll_funding_history_loop(f))
 
         heartbeat_task = asyncio.create_task(self._heartbeat())
         try:
@@ -823,6 +972,7 @@ class LOBStreamer:
         logger.info(f"Flush   : {self.flush_interval}s")
         logger.info(f"Gap detection : {self.detect_gaps} (resync_on_gap={self.resync_on_gap})")
         logger.info(f"Checksum verify: {self.verify_checksums}")
+        logger.info(f"Book ticker   : {self.book_ticker} | Keep raw: {self.keep_raw}")
         try:
             asyncio.run(self._stream())
         except KeyboardInterrupt:
