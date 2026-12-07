@@ -102,6 +102,19 @@ def run_config():
     print()
 
 
+def run_manifest(root: str, out: str = None):
+    from pathlib import Path
+    from .manifest import build_manifest, summarize_by_day, write_manifest
+
+    rows = build_manifest(root)
+    out_path = Path(out) if out else Path(root) / "MANIFEST.csv"
+    by_day = out_path.with_name(out_path.stem + "_by_day" + out_path.suffix)
+    write_manifest(rows, str(out_path))
+    write_manifest(summarize_by_day(rows), str(by_day))
+    total = sum(r["bytes"] for r in rows)
+    print(f"{len(rows):,} files, {total / 1e6:,.1f} MB -> {out_path} and {by_day}")
+
+
 # ── Main entry point ──────────────────────────────────────────────────────────
 
 def main():
@@ -125,6 +138,18 @@ def main():
         help="Show current saved configuration.",
     )
 
+    # -- manifest subcommand
+    manifest_parser = subparsers.add_parser(
+        "manifest",
+        help="Write a per-file manifest (rows, bytes, SHA-256, time span) and a per-day summary.",
+    )
+    manifest_parser.add_argument("dir", help="Root of captured data, e.g. ./lob_data")
+    manifest_parser.add_argument(
+        "--out", default=None,
+        help="Output file (.csv or .json). Default: {dir}/MANIFEST.csv; the "
+             "per-day summary goes next to it as MANIFEST_by_day.csv/.json.",
+    )
+
     # -- stream subcommand (default behaviour)
     stream_parser = subparsers.add_parser(
         "stream",
@@ -144,6 +169,10 @@ def main():
 
     if args.command == "config":
         run_config()
+        return
+
+    if args.command == "manifest":
+        run_manifest(args.dir, args.out)
         return
 
     # Default: stream
@@ -201,6 +230,23 @@ def _add_stream_args(p: argparse.ArgumentParser):
             "When a gap is detected, don't automatically re-fetch a fresh "
             "snapshot (resync is on by default, and only applies to "
             "exchanges with a REST snapshot endpoint)."
+        ),
+    )
+    p.add_argument(
+        "--book-ticker",
+        action="store_true",
+        help=(
+            "Also capture the native best bid/offer stream (bookTicker) into a "
+            "book_ticker table. Binance and Binance Futures only. High volume. "
+            "Off by default."
+        ),
+    )
+    p.add_argument(
+        "--keep-raw",
+        action="store_true",
+        help=(
+            "Also store every WebSocket message exactly as received, with "
+            "receive time and order, in a raw table. Storage-heavy. Off by default."
         ),
     )
     p.add_argument(
@@ -337,6 +383,8 @@ def _run_stream(args):
             detect_gaps=not getattr(args, "no_gap_detection", False),
             resync_on_gap=not getattr(args, "no_gap_resync", False),
             verify_checksums=getattr(args, "verify_checksums", False),
+            book_ticker=getattr(args, "book_ticker", False),
+            keep_raw=getattr(args, "keep_raw", False),
         )
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)

@@ -155,6 +155,20 @@ class Exchange(ABC):
     # using a push stream that doesn't exist). Returning "" (default)
     # means open interest is delivered some other way (a WS channel,
     # handled in parse_message/parse_aux_message) or not supported.
+    # Opt-in native best-bid/offer stream (set by LOBStreamer from its
+    # book_ticker flag before ws_url() is called). Only Binance spot and
+    # Binance Futures implement it today.
+    book_ticker: bool = False
+
+    def funding_history_url(self, asset: str) -> str:
+        """REST endpoint for settled funding history, for exchanges whose
+        settlements aren't pushed over WebSocket. "" (default) means not
+        supported. Currently only binance_futures."""
+        return ""
+
+    def parse_funding_history(self, asset: str, raw) -> List[dict]:
+        return []
+
     def open_interest_url(self, asset: str) -> str:
         return ""
 
@@ -177,6 +191,8 @@ class BinanceExchange(Exchange):
             a = asset.lower()
             streams.append(f"{a}@trade")
             streams.append(f"{a}@depth@100ms")
+            if self.book_ticker:
+                streams.append(f"{a}@bookTicker")
         return f"wss://stream.binance.com:9443/stream?streams={'/'.join(streams)}"
 
     def normalize_symbol(self, symbol: str) -> str:
@@ -190,6 +206,23 @@ class BinanceExchange(Exchange):
             return []
         asset = stream_name.split("@")[0].upper()
         ts = int(time.time() * 1000)  # local receive time -- always timestamp_ms, never exchange_ts
+
+        if "@bookTicker" in stream_name:
+            required = {"u", "b", "B", "a", "A"}
+            if not required.issubset(data):
+                return []
+            return [{
+                "type":         "book_ticker",
+                "asset":        asset,
+                "timestamp_ms": ts,
+                # Spot bookTicker carries no event time; futures does ("E").
+                "exchange_ts":  int(data["E"]) if "E" in data else None,
+                "update_id":    int(data["u"]),
+                "bid_price":    float(data["b"]),
+                "bid_qty":      float(data["B"]),
+                "ask_price":    float(data["a"]),
+                "ask_qty":      float(data["A"]),
+            }]
 
         if "@trade" in stream_name:
             required = {"T", "t", "p", "q", "m"}
@@ -1384,6 +1417,8 @@ class BinanceFuturesExchange(BinanceExchange):
             a = asset.lower()
             streams.append(f"{a}@trade")
             streams.append(f"{a}@depth@100ms")
+            if self.book_ticker:
+                streams.append(f"{a}@bookTicker")
         return f"wss://fstream.binance.com/stream?streams={'/'.join(streams)}"
 
     def aux_ws_url(self, assets: List[str]) -> str:
@@ -1425,14 +1460,22 @@ class BinanceFuturesExchange(BinanceExchange):
             required = {"s", "S", "p", "q", "T"}
             if not required.issubset(order):
                 return []
+            def _f(key):
+                return float(order[key]) if order.get(key) not in (None, "") else None
             return [{
-                "type":         "liquidation",
-                "asset":        order["s"].upper(),
-                "timestamp_ms": local_ts,
-                "exchange_ts":  int(order["T"]),
-                "side":         order["S"].lower(),
-                "price":        float(order["p"]),
-                "quantity":     float(order["q"]),
+                "type":            "liquidation",
+                "asset":           order["s"].upper(),
+                "timestamp_ms":    local_ts,
+                "exchange_ts":     int(order["T"]),
+                "side":            order["S"].lower(),
+                "price":           float(order["p"]),
+                "quantity":        float(order["q"]),
+                "order_type":      order.get("o"),
+                "time_in_force":   order.get("f"),
+                "order_status":    order.get("X"),
+                "avg_price":       _f("ap"),
+                "last_filled_qty": _f("l"),
+                "filled_qty_cum":  _f("z"),
             }]
 
         if "@depth" in stream_name:
@@ -1481,6 +1524,31 @@ class BinanceFuturesExchange(BinanceExchange):
 
     def snapshot_url(self, asset: str) -> str:
         return f"https://fapi.binance.com/fapi/v1/depth?symbol={asset.upper()}&limit=1000"
+
+    def funding_history_url(self, asset: str) -> str:
+        # Settled funding events. limit=10 covers ~3 days at 8h settlement,
+        # so an hourly poll never misses one; duplicates are dropped by the
+        # streamer on exchange_ts.
+        return f"https://fapi.binance.com/fapi/v1/fundingRate?symbol={asset.upper()}&limit=10"
+
+    def parse_funding_history(self, asset: str, raw) -> List[dict]:
+        if not isinstance(raw, list):
+            return []
+        local_ts = int(time.time() * 1000)
+        out = []
+        for row in raw:
+            if not {"fundingTime", "fundingRate"}.issubset(row):
+                continue
+            mark = row.get("markPrice")
+            out.append({
+                "type":         "funding_settlement",
+                "asset":        str(row.get("symbol", asset)).upper(),
+                "timestamp_ms": local_ts,
+                "exchange_ts":  int(row["fundingTime"]),
+                "funding_rate": float(row["fundingRate"]),
+                "mark_price":   float(mark) if mark not in (None, "") else None,
+            })
+        return out
 
     def open_interest_url(self, asset: str) -> str:
         # No WebSocket push for raw open interest exists on Binance
