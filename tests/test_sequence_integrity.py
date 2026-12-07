@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from crypto_lob_stream.streamer import LOBStreamer
-from tests.test_integration_mock import (
+from test_integration_mock import (  # tests/ is on sys.path under pytest
     _FakeConnectCtx,
     _FakeSession,
     _FakeWS,
