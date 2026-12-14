@@ -24,6 +24,12 @@ pip install crypto-lob-stream
 
 # With Google Cloud Storage support
 pip install crypto-lob-stream[gcs]
+
+# Faster event loop (uvloop; Linux and macOS)
+pip install crypto-lob-stream[fast]
+
+# The export command (adds polars)
+pip install crypto-lob-stream[export]
 ```
 
 Requires Python 3.10+.
@@ -222,6 +228,7 @@ Every table's `timestamp_ms` is local receive time; several also carry a separat
 | price | float64 | |
 | quantity | float64 | |
 | buyer_maker | bool | True if the buyer was the maker |
+| fill_count | int32 (nullable) | Fills the row stands for. OKX's `trades` channel merges the fills of one taker order at one price into one message; this is its `count`. Null on exchanges that send each fill (from 0.11.0) |
 
 ### depth (diff events)
 
@@ -558,6 +565,30 @@ write_manifest(summarize_by_day(rows), "./by_day.json")
 Time spans come from Parquet statistics, so building a manifest doesn't read the data itself; checksums do read each file once.
 
 ---
+
+## Exporting for feature pipelines
+
+`crypto-lob-stream export` rewrites captures into hourly order-book and trade files in the raw layout used by [MAIC](https://github.com/Goodie-Goody/maic), so MAIC's feature pipeline (order-book depth, imbalance, order flow, stress events) runs on your own captures unchanged:
+
+```bash
+pip install "crypto-lob-stream[export]"
+crypto-lob-stream export --src ./data --dest ./maic_data \
+    --series binance.BTCUSDT bybit.ETHUSDT okx.SOLUSDT --start 2026-12-07 --end 2026-12-13
+# then, in a MAIC checkout:
+python pipeline/02_build_features.py --config configs/v2_base.yaml \
+    --raw-root ./maic_data --data-root ./maic_features --start 2026-12-07 --end 2026-12-13
+```
+
+It reads both layouts this package produces: flush files (`YYYY-MM-DD-HHMMSS.parquet`) and one compacted file per day (`YYYY-MM-DD.parquet`, as in the Hugging Face dataset). Spot Binance, Bybit and OKX are supported. Event times are the exchange's own (`exchange_ts`); rows keep receive order, with snapshots first on a tie. On 8–13 Dec 2026, features built this way from our capture matched those built from a commercial archive (CryptoHFTData) for nine series: 2-bp depth rank correlation 0.999, median difference 0, and every stress event matched within two minutes. Trade counts agreed (rank correlation ≥ 0.99) except on OKX ETH and SOL, where OKX's merged fills (see `fill_count`) lower the count.
+
+## What changed in 0.11.0
+
+- **`export` command**: captures to MAIC's hourly raw layout (see above).
+- **Bybit subscriptions in batches of 10 topics.** Bybit spot ignores a subscribe request with more than 10 topics, so more than five coins on one connection got no data. Requests are now split, so any number of coins can share a connection.
+- **OKX fill counts.** New nullable `fill_count` column in `trades`, so trade counts on OKX can be made exact.
+- **uvloop** (opt-in, `[fast]`): used automatically when installed.
+
+Older files without `fill_count` still merge (`compact()` fills it with null).
 
 ## What changed in 0.10.0
 

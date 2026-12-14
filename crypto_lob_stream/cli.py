@@ -150,6 +150,19 @@ def main():
              "per-day summary goes next to it as MANIFEST_by_day.csv/.json.",
     )
 
+    # -- export subcommand
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Rewrite captures into the hourly raw layout MAIC reads (needs polars).",
+    )
+    export_parser.add_argument("--src", required=True, help="capture folder (holds depth/, snapshots/, trades/)")
+    export_parser.add_argument("--dest", required=True, help="output folder; files go under DEST/raw/")
+    export_parser.add_argument("--series", nargs="+", required=True,
+                               help="e.g. binance.BTCUSDT bybit.ETHUSDT okx.SOLUSDT (spot only)")
+    export_parser.add_argument("--start", required=True, help="first day, YYYY-MM-DD (UTC)")
+    export_parser.add_argument("--end", required=True, help="last day, YYYY-MM-DD (UTC)")
+    export_parser.add_argument("--workers", type=int, default=4)
+
     # -- stream subcommand (default behaviour)
     stream_parser = subparsers.add_parser(
         "stream",
@@ -173,6 +186,13 @@ def main():
 
     if args.command == "manifest":
         run_manifest(args.dir, args.out)
+        return
+
+    if args.command == "export":
+        from datetime import date
+        from .export import run_export
+        run_export(args.src, args.dest, args.series, date.fromisoformat(args.start),
+                   date.fromisoformat(args.end), args.workers)
         return
 
     # Default: stream
