@@ -419,6 +419,7 @@ class LOBStreamer:
                 "price":        record["price"],
                 "quantity":     record["quantity"],
                 "buyer_maker":  record["buyer_maker"],
+                "fill_count":   record.get("fill_count"),
             }
             if self.on_trade:
                 self.on_trade(clean)
