@@ -37,3 +37,7 @@ Thumbs.db
 .pytest_cache/
 .coverage
 htmlcov/*:Zone.Identifier
+
+# test fixtures (made by tools/make_features_golden.py)
+!tests/data/**/*.parquet
+!tests/data/**/*.json
