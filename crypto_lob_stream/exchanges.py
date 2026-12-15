@@ -542,6 +542,10 @@ class OKXExchange(Exchange):
                         "price":        float(t["px"]),
                         "quantity":     float(t["sz"]),
                         "buyer_maker":  buyer_maker,
+                        # OKX's `trades` channel may merge the fills of one
+                        # taker order at one price into a single message;
+                        # `count` says how many fills it stands for.
+                        "fill_count":   int(t.get("count") or 1),
                     })
                 except (ValueError, TypeError, KeyError):
                     continue
@@ -1080,6 +1084,16 @@ class KrakenExchange(Exchange):
 # Bybit (v5 public spot WebSocket)
 # ──────────────────────────────────────────────────────────────────────────
 
+BYBIT_MAX_ARGS = 10  # Bybit spot rejects (silently) a subscribe request with more than 10 topics
+
+
+def _bybit_batches(args: List[str]) -> List[dict]:
+    """Split topics into subscribe requests of at most BYBIT_MAX_ARGS each, so
+    any number of assets can share one connection."""
+    return [{"op": "subscribe", "args": args[i:i + BYBIT_MAX_ARGS]}
+            for i in range(0, len(args), BYBIT_MAX_ARGS)]
+
+
 class BybitExchange(Exchange):
     """
     Bybit v5 public spot WebSocket feed (wss://stream.bybit.com/v5/public/spot).
@@ -1111,7 +1125,7 @@ class BybitExchange(Exchange):
             sym = self.normalize_symbol(a)
             args.append(f"orderbook.50.{sym}")
             args.append(f"publicTrade.{sym}")
-        return [{"op": "subscribe", "args": args}]
+        return _bybit_batches(args)
 
     def normalize_symbol(self, symbol: str) -> str:
         return symbol.upper().replace("-", "").replace("/", "")
@@ -1292,7 +1306,7 @@ class BybitLinearExchange(BybitExchange):
             # liquidation.{symbol}, which only pushed 1/sec and missed
             # most actual liquidations per Bybit's own changelog).
             args.append(f"allLiquidation.{sym}")
-        return [{"op": "subscribe", "args": args}]
+        return _bybit_batches(args)
 
     def parse_message(self, raw: dict) -> List[dict]:
         topic = raw.get("topic", "")

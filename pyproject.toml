@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crypto-lob-stream"
-version = "0.10.0"
+version = "0.11.0"
 description = "Stream Level 2 order book and trade data from major crypto exchanges to local disk or GCS."
 readme = "README.md"
 license = "MIT"
@@ -38,9 +38,29 @@ dependencies = [
 gcs = [
     "google-cloud-storage>=2.0",
 ]
+# Faster event loop on Linux/macOS: pip install crypto-lob-stream[fast]
+fast = [
+    "uvloop>=0.19; sys_platform != 'win32'",
+]
+# The export command: pip install crypto-lob-stream[export]
+export = [
+    "polars>=1.0",
+]
+# Features and stress events (the MAIC pipeline): pip install crypto-lob-stream[features]
+features = [
+    "polars>=1.0",
+    "numpy>=1.24",
+    "numba>=0.59",
+    "pyyaml>=6.0",
+]
 # Install everything
 all = [
     "google-cloud-storage>=2.0",
+    "uvloop>=0.19; sys_platform != 'win32'",
+    "polars>=1.0",
+    "numpy>=1.24",
+    "numba>=0.59",
+    "pyyaml>=6.0",
 ]
 
 [project.scripts]

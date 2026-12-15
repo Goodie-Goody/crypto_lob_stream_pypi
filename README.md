@@ -24,6 +24,15 @@ pip install crypto-lob-stream
 
 # With Google Cloud Storage support
 pip install crypto-lob-stream[gcs]
+
+# Faster event loop (uvloop; Linux and macOS)
+pip install crypto-lob-stream[fast]
+
+# The export command (adds polars)
+pip install crypto-lob-stream[export]
+
+# Features and stress events (adds polars, numpy, numba)
+pip install crypto-lob-stream[features]
 ```
 
 Requires Python 3.10+.
@@ -222,6 +231,7 @@ Every table's `timestamp_ms` is local receive time; several also carry a separat
 | price | float64 | |
 | quantity | float64 | |
 | buyer_maker | bool | True if the buyer was the maker |
+| fill_count | int32 (nullable) | Fills the row stands for. OKX's `trades` channel merges the fills of one taker order at one price into one message; this is its `count`. Null on exchanges that send each fill (from 0.11.0) |
 
 ### depth (diff events)
 
@@ -558,6 +568,47 @@ write_manifest(summarize_by_day(rows), "./by_day.json")
 Time spans come from Parquet statistics, so building a manifest doesn't read the data itself; checksums do read each file once.
 
 ---
+
+## Features and stress events
+
+From 0.11.0 the package builds research-grade features from your captures: one row per minute per series, with order-book depth within 2, 5 and 10 bps, spread, imbalance, realised volatility, order-flow imbalance, trade counts and sizes over 1, 5 and 15 minutes, and quality columns (`qc_*`) saying how far each minute's book can be trusted. It also finds liquidity-stress events: minutes where 2-bp depth falls below its own past-week 1st percentile for at least 2 minutes.
+
+```bash
+pip install "crypto-lob-stream[features]"
+crypto-lob-stream features --src ./data --out ./work \
+    --series binance.BTCUSDT bybit.ETHUSDT okx.SOLUSDT --start 2026-12-01 --end 2026-12-13 --events
+```
+
+This writes `work/features/{series}/{YYYY-MM}.parquet`, and with `--events`, `work/events/{series}.parquet` and `work/labels/{series}.parquet`. In Python:
+
+```python
+from datetime import date
+from crypto_lob_stream.export import run_export
+from crypto_lob_stream.features import build_features, read_features, stress_events
+
+run_export("./data", "./work", ["binance.BTCUSDT"], date(2026, 11, 30), date(2026, 12, 13))
+build_features("./work", "./work", ["binance.BTCUSDT"], date(2026, 12, 1), date(2026, 12, 13))
+feats = read_features("./work", "binance.BTCUSDT")
+labels, events = stress_events(feats)
+```
+
+Export one day before your first day: rolling windows and the book warm up on it (the CLI does this for you). Books are rebuilt month by month, each month starting from the book the previous one ended with, so a re-run skips finished months. Stress events need at least 3 days of history, and 7 to match the paper's past-week line. Spot Binance, Bybit and OKX.
+
+**Where the code comes from.** This is the feature pipeline of the MAIC liquidity-stress study ([github.com/Goodie-Goody/maic](https://github.com/Goodie-Goody/maic)), copied unchanged into `crypto_lob_stream/features/_maic` with only its import paths rewritten. A test (`tests/test_features_golden.py`) checks that the package's features equal, column for column, those MAIC itself builds from the same capture. On 8–13 Dec 2026, features built from our own capture matched those built from a commercial archive (CryptoHFTData) for nine series: 2-bp depth rank correlation 0.999, median difference 0, and every stress event matched within two minutes. Trade counts agreed (rank correlation ≥ 0.99) except on OKX ETH and SOL, where OKX's merged fills (see `fill_count`) lower the count.
+
+### Exporting only
+
+`crypto-lob-stream export` (needs `[export]`) stops after the first step: hourly order-book and trade files in the raw layout MAIC and CryptoHFTData use, `DEST/raw/{binance_spot|bybit_spot|okx_spot}/{orderbook|trades}/{SYMBOL}/{YYYY-MM-DD}/{HH}.parquet`. It reads flush files (`YYYY-MM-DD-HHMMSS.parquet`) and compacted daily files (`YYYY-MM-DD.parquet`, as in the Hugging Face dataset). Event times are the exchange's own (`exchange_ts`); rows keep receive order, with snapshots first on a tie.
+
+## What changed in 0.11.0
+
+- **Features and stress events** (`[features]`): `crypto-lob-stream features` and `crypto_lob_stream.features`, the MAIC study's pipeline, tested equal to MAIC's own output (see above).
+- **`export` command**: captures to MAIC's hourly raw layout.
+- **Bybit subscriptions in batches of 10 topics.** Bybit spot ignores a subscribe request with more than 10 topics, so more than five coins on one connection got no data. Requests are now split, so any number of coins can share a connection.
+- **OKX fill counts.** New nullable `fill_count` column in `trades`, so trade counts on OKX can be made exact.
+- **uvloop** (opt-in, `[fast]`): used automatically when installed.
+
+Older files without `fill_count` still merge (`compact()` fills it with null).
 
 ## What changed in 0.10.0
 

@@ -150,6 +150,36 @@ def main():
              "per-day summary goes next to it as MANIFEST_by_day.csv/.json.",
     )
 
+    # -- export subcommand
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Rewrite captures into the hourly raw layout MAIC reads (needs polars).",
+    )
+    export_parser.add_argument("--src", required=True, help="capture folder (holds depth/, snapshots/, trades/)")
+    export_parser.add_argument("--dest", required=True, help="output folder; files go under DEST/raw/")
+    export_parser.add_argument("--series", nargs="+", required=True,
+                               help="e.g. binance.BTCUSDT bybit.ETHUSDT okx.SOLUSDT (spot only)")
+    export_parser.add_argument("--start", required=True, help="first day, YYYY-MM-DD (UTC)")
+    export_parser.add_argument("--end", required=True, help="last day, YYYY-MM-DD (UTC)")
+    export_parser.add_argument("--workers", type=int, default=4)
+
+    # -- features subcommand
+    feat_parser = subparsers.add_parser(
+        "features",
+        help="Build MAIC's per-minute features (and stress events) from captures.",
+    )
+    feat_parser.add_argument("--src", help="capture folder; exported first into OUT/raw (skip with --raw-root)")
+    feat_parser.add_argument("--raw-root", help="already-exported folder (holds raw/)")
+    feat_parser.add_argument("--out", required=True, help="output folder: OUT/features, OUT/events, OUT/labels")
+    feat_parser.add_argument("--series", nargs="+", required=True,
+                             help="e.g. binance.BTCUSDT bybit.ETHUSDT okx.SOLUSDT (spot only)")
+    feat_parser.add_argument("--start", required=True, help="first day, YYYY-MM-DD (UTC)")
+    feat_parser.add_argument("--end", required=True, help="last day, YYYY-MM-DD (UTC)")
+    feat_parser.add_argument("--workers", type=int, default=1, help="series built in parallel")
+    feat_parser.add_argument("--events", action="store_true",
+                             help="also find stress events (needs 3+ days; 7+ to match the paper)")
+    feat_parser.add_argument("--overwrite", action="store_true", help="rebuild months already built")
+
     # -- stream subcommand (default behaviour)
     stream_parser = subparsers.add_parser(
         "stream",
@@ -175,8 +205,45 @@ def main():
         run_manifest(args.dir, args.out)
         return
 
+    if args.command == "export":
+        from datetime import date
+        from .export import run_export
+        run_export(args.src, args.dest, args.series, date.fromisoformat(args.start),
+                   date.fromisoformat(args.end), args.workers)
+        return
+
+    if args.command == "features":
+        run_features(args)
+        return
+
     # Default: stream
     _run_stream(args)
+
+
+def run_features(args):
+    from datetime import date
+    if not args.src and not args.raw_root:
+        sys.exit("give --src (a capture folder) or --raw-root (an exported folder)")
+    start, end = date.fromisoformat(args.start), date.fromisoformat(args.end)
+    raw_root = args.raw_root or args.out
+    if args.src:
+        from .export import run_export
+        from datetime import timedelta
+        # one extra day in front: rolling windows and the book warm up on it
+        run_export(args.src, args.out, args.series, start - timedelta(days=1), end, max(args.workers, 1))
+    from .features import build_features, read_features, stress_events
+    res = build_features(raw_root, args.out, args.series, start, end, workers=args.workers,
+                         overwrite=args.overwrite)
+    if any(r["status"] == "error" for r in res):
+        sys.exit("some months failed; see the lines above")
+    if args.events:
+        for s in args.series:
+            labels, events = stress_events(read_features(args.out, s), asset=s)
+            Path(args.out, "events").mkdir(parents=True, exist_ok=True)
+            Path(args.out, "labels").mkdir(parents=True, exist_ok=True)
+            events.write_parquet(Path(args.out, "events", f"{s}.parquet"))
+            labels.write_parquet(Path(args.out, "labels", f"{s}.parquet"))
+            print(f"{s}: {events.height} stress events", flush=True)
 
 
 def _add_stream_args(p: argparse.ArgumentParser):

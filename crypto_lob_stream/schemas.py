@@ -28,6 +28,9 @@ TRADE_SCHEMA = pa.schema([
     ("price",        pa.float64()),
     ("quantity",     pa.float64()),
     ("buyer_maker",  pa.bool_()),
+    # Fills the row stands for: OKX merges the fills of one taker order at
+    # one price (its `count` field); null for exchanges that send each fill.
+    ("fill_count",   pa.int32()),
 ])
 
 DEPTH_SCHEMA = pa.schema([

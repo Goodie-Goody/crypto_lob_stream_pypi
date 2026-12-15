@@ -29,6 +29,16 @@ from .schemas import (
 )
 from .writers import retry_gcs_fallbacks, write_gcs, write_local
 
+
+def _run_loop(coro):
+    """Run on uvloop when it is installed (pip install "crypto-lob-stream[fast]"),
+    else on the standard asyncio loop. uvloop is not available on Windows."""
+    try:
+        import uvloop
+    except ImportError:
+        return asyncio.run(coro)
+    return uvloop.run(coro)
+
 logger = logging.getLogger(__name__)
 
 OutputType = Literal["local", "gcs"]
@@ -419,6 +429,7 @@ class LOBStreamer:
                 "price":        record["price"],
                 "quantity":     record["quantity"],
                 "buyer_maker":  record["buyer_maker"],
+                "fill_count":   record.get("fill_count"),
             }
             if self.on_trade:
                 self.on_trade(clean)
@@ -974,6 +985,6 @@ class LOBStreamer:
         logger.info(f"Checksum verify: {self.verify_checksums}")
         logger.info(f"Book ticker   : {self.book_ticker} | Keep raw: {self.keep_raw}")
         try:
-            asyncio.run(self._stream())
+            _run_loop(self._stream())
         except KeyboardInterrupt:
             print("\nStopped. Final buffers flushed.")
