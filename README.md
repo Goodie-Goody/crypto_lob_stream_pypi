@@ -1,5 +1,14 @@
 # crypto-lob-stream
 
+[![PyPI](https://img.shields.io/pypi/v/crypto-lob-stream)](https://pypi.org/project/crypto-lob-stream/)
+[![Python](https://img.shields.io/pypi/pyversions/crypto-lob-stream)](https://pypi.org/project/crypto-lob-stream/)
+[![Downloads](https://static.pepy.tech/badge/crypto-lob-stream)](https://pepy.tech/projects/crypto-lob-stream)
+[![Downloads per month](https://img.shields.io/pypi/dm/crypto-lob-stream)](https://pypistats.org/packages/crypto-lob-stream)
+[![Tests](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/actions/workflows/test.yml/badge.svg)](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/actions/workflows/test.yml)
+[![License: MIT](https://img.shields.io/pypi/l/crypto-lob-stream)](LICENSE)
+[![Dataset on Hugging Face](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fhuggingface.co%2Fapi%2Fdatasets%2FGoooddy%2Fcrypto-lob-stream&query=%24.downloads&label=dataset%20downloads%20%2830%20days%29&logo=huggingface&color=yellow)](https://huggingface.co/datasets/Goooddy/crypto-lob-stream)
+[![GitHub stars](https://img.shields.io/github/stars/Goodie-Goody/crypto_lob_stream_pypi?style=flat)](https://github.com/Goodie-Goody/crypto_lob_stream_pypi)
+
 Stream Level 2 order book, trade, and funding-rate data from major crypto exchanges (spot and perpetual futures) to local disk or Google Cloud Storage, in analysis-ready Parquet.
 
 **Supported exchanges:** Binance, Binance USDⓢ-M Futures, Coinbase, OKX, OKX swap, Kraken, Bybit, Bybit linear.
@@ -12,7 +21,7 @@ I experienced it as well, which is where the motivation to build this came from.
 
 The focus on crypto is due to its unique exception compared to other asset classes: the major crypto exchanges publish full L2 order book and trade data over free, public WebSocket feeds. This package puts a single, consistent interface in front of several of them, so anyone can collect continuous, fully reconstructable order book data with one command (or several, concurrently, in one process) and store it in an open format. The goal is simple: lower the data barrier for high-frequency and market-microstructure research, at least in the one asset class where the raw feeds are genuinely open.
 
-As a contribution back to the community, monthly snapshots of order book, trade, and futures data across all supported exchanges are published freely on [Hugging Face](https://huggingface.co/).
+As a contribution back to the community, the order book, trade, and futures data recorded with this package across all supported exchanges are published freely every day on [Hugging Face](https://huggingface.co/datasets/Goooddy/crypto-lob-stream).
 
 ---
 
@@ -594,7 +603,7 @@ labels, events = stress_events(feats)
 
 Export one day before your first day: rolling windows and the book warm up on it (the CLI does this for you). Books are rebuilt month by month, each month starting from the book the previous one ended with, so a re-run skips finished months. Stress events need at least 3 days of history, and 7 to match the paper's past-week line. Spot Binance, Bybit and OKX.
 
-**Where the code comes from.** This is the feature pipeline of the MAIC liquidity-stress study ([github.com/Goodie-Goody/maic](https://github.com/Goodie-Goody/maic)), copied unchanged into `crypto_lob_stream/features/_maic` with only its import paths rewritten. A test (`tests/test_features_golden.py`) checks that the package's features equal, column for column, those MAIC itself builds from the same capture. On 8–13 Dec 2026, features built from our own capture matched those built from a commercial archive (CryptoHFTData) for nine series: 2-bp depth rank correlation 0.999, median difference 0, and every stress event matched within two minutes. Trade counts agreed (rank correlation ≥ 0.99) except on OKX ETH and SOL, where OKX's merged fills (see `fill_count`) lower the count.
+**Where the code comes from.** This is the feature pipeline of the MAIC liquidity-stress study ([github.com/Goodie-Goody/maic](https://github.com/Goodie-Goody/maic)), copied unchanged into `crypto_lob_stream/features/_maic` with only its import paths rewritten. A test (`tests/test_features_golden.py`) checks that the package's features equal, column for column, those MAIC itself builds from the same capture. On 8–13 Dec 2026, features built from our own capture matched those built from an independent archive (CryptoHFTData) for nine series: 2-bp depth rank correlation 0.999, median difference 0, and every stress event matched within two minutes. Trade counts agreed (rank correlation ≥ 0.99) except on OKX ETH and SOL, where OKX's merged fills (see `fill_count`) lower the count.
 
 ### Exporting only
 
@@ -639,7 +648,7 @@ If you use this package in research, please cite it; see `CITATION.cff` (GitHub 
 
 ## Hugging Face dataset
 
-Monthly snapshots of order book, trade, and (for perpetual futures venues) funding, liquidation, and open-interest data — across all eight supported exchanges — are published freely on Hugging Face as a contribution to the open-source research community. See the dataset card for current coverage and known limitations.
+Order book, trade, and (for perpetual futures venues) funding, liquidation, and open-interest data across all eight supported exchanges are recorded with this package and published freely every day on Hugging Face, [`Goooddy/crypto-lob-stream`](https://huggingface.co/datasets/Goooddy/crypto-lob-stream) (DOI [10.57967/hf/9645](https://doi.org/10.57967/hf/9645)), with a daily data-quality report, checksums and a data dictionary. See the dataset card for current coverage and known limitations.
 
 ---
 
