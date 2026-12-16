@@ -100,7 +100,7 @@ LIQUIDATION_SCHEMA = pa.schema([
     ("exchange_ts",  pa.int64()),
     ("exchange",     pa.string()),
     ("asset",        pa.string()),
-    ("side",         pa.string()),    # side of the liquidated position
+    ("side",         pa.string()),    # as sent: liquidation ORDER side on Binance/OKX (sell = long liquidated), liquidated POSITION side on Bybit (buy = long liquidated)
     ("price",        pa.float64()),
     ("quantity",     pa.float64()),
     # Added in 0.10.0; null where the exchange doesn't provide them (only
