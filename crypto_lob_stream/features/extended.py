@@ -7,9 +7,11 @@ windows), so a column means the same thing on every exchange. Added here:
 1. Outages. Coinbase and Kraken have no sequence ids, so when the recorder was
    disconnected nothing in the updates says so and the old book would look valid
    until the next snapshot. A silence of 3+ seconds that ends with a fresh
-   snapshot (a reconnect), or any silence of 5+ minutes, is marked as an outage:
-   its seconds count as "book not valid" and give no numbers. These are the
-   rules of the dataset's daily coverage report. ``qc_book_outage_s`` = seconds
+   snapshot (a reconnect), or any silence of a minute or more, is marked as an outage:
+   its seconds count as "book not valid" and give no numbers. (The dataset's daily
+   coverage report uses 5 minutes. On 15 Dec 2026 ordinary quiet stretches lasted
+   at most 6 s on every series but Kraken's, where all five went silent for
+   minutes: that is not a calm market.) ``qc_book_outage_s`` = seconds
    of the bar inside an outage. The flag is set afterwards (you only know a
    silence was an outage once it ends), so it is a data-quality column, not a
    model input.
@@ -28,7 +30,7 @@ import polars as pl
 from ..venues import PERPS
 from ._maic import io
 from ._maic.config import FeatureConfig
-from ._maic.data.cryptohftdata import raw_hours, venue_symbol
+from ._maic.data.cryptohftdata import VENUES, raw_hours, venue_symbol
 from ._maic.data.feature_jobs import PhotoWriter, _rss_mb, load_state, month_quality, save_state
 from ._maic.data.normalize import to_datetime_us
 from ._maic.data.series import build_series, split_series_id
@@ -36,7 +38,7 @@ from ._maic.features.book import photos_to_bars
 from .perps import add_perp_columns
 
 SILENCE_MS = 3_000             # shortest silence looked at
-OUTAGE_MS = 300_000            # a silence this long is an outage even without a snapshot after it
+OUTAGE_MS = 60_000             # a silence this long is an outage even without a snapshot after it
 SNAPSHOT_AFTER_MS = 60_000     # a snapshot this soon after a silence ends marks a reconnect
 
 
@@ -65,17 +67,21 @@ def find_outages(paths: list[str], start_ms: int, end_ms: int) -> list[tuple[int
     return out
 
 
-def _mark_outages(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.DataFrame:
+def in_outage(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.Series:
     """A photo at t shows the book after the second (t - 1 s, t]. Inside an outage
     (a, b), seconds without any message show a book nobody was updating: not valid."""
     if not outages:
-        return photos.with_columns(pl.lit(False).alias("_out"))
+        return pl.Series("_out", np.zeros(photos.height, bool))
     a = np.array([x[0] + 1000 for x in outages]); b = np.array([x[1] for x in outages])
     t = photos["time"].dt.epoch("ms").to_numpy()
     i = np.searchsorted(a, t, side="right") - 1
-    out = (i >= 0) & (t <= b[np.maximum(i, 0)])
+    return pl.Series("_out", (i >= 0) & (t <= b[np.maximum(i, 0)]))
+
+
+def _mark_outages(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.DataFrame:
+    out = in_outage(photos, outages)
     cols = [c for c in photos.columns if c not in ("time", "valid")]
-    return photos.with_columns(pl.Series("_out", out)).with_columns(
+    return photos.with_columns(out).with_columns(
         (pl.col("valid") & ~pl.col("_out")).alias("valid"),
         *[pl.when(~pl.col("_out")).then(pl.col(c)).alias(c) for c in cols])
 
@@ -151,3 +157,48 @@ def run_job(job: dict) -> dict:
     out["seconds"] = round(time.monotonic() - t0, 1)
     out["pid_rss_mb"] = _rss_mb()
     return out
+
+
+def extra_path(data_root: str, sid: str, ym: str) -> str:
+    return io.join(data_root, "extra_state", sid, f"{ym}.parquet")
+
+
+def add_extra(job: dict, result: dict) -> dict:
+    """Add the ``extra`` columns to a month that ``run_job`` just wrote. The file
+    under extra_state/ is written last: without it the month is not finished."""
+    from .extra import build_extra
+    t0 = time.monotonic()
+    sid, ym = job["sid"], job["ym"]
+    try:
+        venue, symbol = split_series_id(sid)
+        ex = VENUES.get(venue, venue)
+        vsym = venue_symbol(ex, symbol)
+        raw = io.join(job["raw_root"], "raw", ex)
+        known = io.list_all(io.join(raw, "trades", vsym)) | io.list_all(io.join(raw, "orderbook", vsym))
+        first, last = date.fromisoformat(job["first"]), date.fromisoformat(job["last"])
+        cfg = FeatureConfig(**job["features"])
+        state = load_state(job["state_in"]) if job.get("state_in") and io.exists(job["state_in"]) else None
+        prev = extra_path(job["data_root"], sid, job["prev_ym"])
+        tail = io.read_parquet(prev) if state is not None and io.exists(prev) else None
+        lead = first - timedelta(days=1)
+        ms = lambda d: int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp() * 1000)  # noqa: E731
+        files = [p for _, _, p in raw_hours(job["raw_root"], ex, "orderbook", vsym, lead, last, known)]
+        outages = find_outages(files, ms(lead), ms(last + timedelta(days=1)))
+        cols, tail = build_extra(job["raw_root"], venue, vsym, first, last, cfg, known, state, outages, tail)
+        feats = io.read_parquet(job["out"]).sort("time")
+        if "qc_book_outage_s" not in feats.columns:
+            secs = pl.DataFrame({"time": pl.datetime_range(feats["time"][0] - timedelta(seconds=cfg.bar_seconds - 1),
+                                                           feats["time"][-1], "1s", eager=True)})
+            secs = secs.with_columns(in_outage(secs, outages))
+            bar = (pl.col("time") - timedelta(microseconds=1)).dt.truncate(f"{cfg.bar_seconds}s") \
+                + timedelta(seconds=cfg.bar_seconds)
+            feats = feats.join(secs.group_by(bar.alias("time")).agg(
+                pl.col("_out").sum().cast(pl.Float64).alias("qc_book_outage_s")), on="time", how="left")
+        feats = feats.join(cols, on="time", how="left").sort("time")
+        io.write_parquet(feats, job["out"])
+        io.write_parquet(tail, prev.replace(f"{job['prev_ym']}.parquet", f"{ym}.parquet"))
+    except Exception as e:  # noqa: BLE001 — report, keep the other jobs going
+        result.update(status="error", detail=f"extra columns: {type(e).__name__}: {e} | {traceback.format_exc(limit=3)[-400:]}")
+    result["seconds"] = round(result["seconds"] + time.monotonic() - t0, 1)
+    result["pid_rss_mb"] = _rss_mb()
+    return result

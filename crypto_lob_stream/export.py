@@ -110,7 +110,7 @@ def _files_for_hour(index, h0: datetime) -> list[Path]:
     return _files_for(index, h0, 1)
 
 
-def _files_for(index, h0: datetime, hours: int) -> list[Path]:
+def _files_for(index, h0: datetime, hours: float) -> list[Path]:
     """Files that can hold rows received in [h0, h0 + hours)."""
     flush, daily = index
     out = [p for t, p in flush if h0 < t <= h0 + timedelta(hours=hours) + LOOKAHEAD]
@@ -119,10 +119,10 @@ def _files_for(index, h0: datetime, hours: int) -> list[Path]:
     return out
 
 
-def _read_hour(paths: list[Path], h0: datetime, cols: list[str], hours: int = 1):
+def _read_hour(paths: list[Path], h0: datetime, cols: list[str], hours: float = 1):
     pl = _pl()
     lo = int(h0.timestamp() * 1000)
-    hi = lo + 3_600_000 * hours
+    hi = lo + int(3_600_000 * hours)
     parts = []
     for p in paths:
         have = [c for c in cols if c in pl.read_parquet_schema(p)]
@@ -323,6 +323,7 @@ def _last_snapshot_before(index, day0: datetime) -> datetime | None:
 def export_series(src: str | Path, dest: str | Path, series: str, start: date, end: date,
                   contract_sizes: dict[str, float] | None = None) -> dict:
     """Export one series ('okx.BTCUSDT') for start..end inclusive. Returns counts."""
+    pl = _pl()
     series = canonical_series(series)
     venue, symbol = split_series(series)
     src, dest = Path(src), Path(dest)
@@ -342,9 +343,40 @@ def export_series(src: str | Path, dest: str | Path, series: str, start: date, e
     if not paper:
         stats.update(not_trades_dropped=0, repeated_trades_dropped=0)
 
-    def book_hour(h0):
-        return book_rows(venue, _read_hour(_files_for_hour(idx["depth"], h0), h0, DEPTH_COLS),
-                         _read_hour(_files_for_hour(idx["snapshots"], h0), h0, SNAP_COLS), scale, trim)
+    def book_span(h0, start=None, hours=1.0):
+        # always look through the whole hour's files: one file can cover an hour or a day
+        return book_rows(venue, _read_hour(_files_for_hour(idx["depth"], h0), start or h0, DEPTH_COLS, hours),
+                         _read_hour(_files_for_hour(idx["snapshots"], h0), start or h0, SNAP_COLS, hours), scale, trim)
+
+    def write_book(h0, path) -> int:
+        """One hour of book rows. The study's venues in one go; the others a quarter
+        hour at a time, because Binance futures can send over 10 million rows an hour."""
+        if paper:
+            df = book_span(h0)
+            if df.height:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                df.write_parquet(path, compression="zstd")
+            return df.height
+        import pyarrow.parquet as pq
+        writer, n, latest, part = None, 0, None, path.with_suffix(".part")
+        path.unlink(missing_ok=True)
+        for q in range(4):
+            df = book_span(h0, h0 + timedelta(minutes=15 * q), 0.25)
+            if not df.height:
+                continue
+            if latest is not None:                 # event time never goes back, across pieces too
+                df = df.with_columns(pl.col("event_time").clip(lower_bound=latest))
+            latest = df["event_time"][-1]
+            table = df.to_arrow()
+            if writer is None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                writer = pq.ParquetWriter(part, table.schema, compression="zstd")
+            writer.write_table(table)
+            n += df.height
+        if writer is not None:
+            writer.close()
+            part.replace(path)
+        return n
 
     if venue == "kraken":
         # pick the book up from the last snapshot before the first day, if the capture has one
@@ -352,29 +384,28 @@ def export_series(src: str | Path, dest: str | Path, series: str, start: date, e
         day0 = datetime(start.year, start.month, start.day, tzinfo=timezone.utc)
         h0 = _last_snapshot_before(idx["snapshots"], day0)
         while h0 is not None and h0 < day0:
-            book_hour(h0)
+            book_span(h0)
             h0 += timedelta(hours=1)
     d = start
     while d <= end:
         for h in range(24):
             h0 = datetime(d.year, d.month, d.day, h, tzinfo=timezone.utc)
-            book = book_hour(h0)
+            where = lambda kind: dest / "raw" / vid / kind / asset / d.isoformat() / f"{h:02d}.parquet"  # noqa: E731,B023
+            n_book = write_book(h0, where("orderbook"))
             tr = _read_hour(_files_for_hour(idx["trades"], h0), h0, TRADE_COLS)
             if not paper:
                 tr, n_not, n_rep = clean_trades(tr, recent_ids, scale)
                 stats["not_trades_dropped"] += n_not
                 stats["repeated_trades_dropped"] += n_rep
             tr = trade_rows(tr)
-            for kind, df in (("orderbook", book), ("trades", tr)):
-                if df.height:
-                    out = dest / "raw" / vid / kind / asset / d.isoformat() / f"{h:02d}.parquet"
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    df.write_parquet(out, compression="zstd")
+            if tr.height:
+                where("trades").parent.mkdir(parents=True, exist_ok=True)
+                tr.write_parquet(where("trades"), compression="zstd")
             stats["hours"] += 1
-            stats["book_rows"] += book.height
+            stats["book_rows"] += n_book
             stats["trade_rows"] += tr.height
-            if not book.height or not tr.height:
-                stats["empty_hours"].append(f"{d} {h:02d}:00 ({'no book' if not book.height else 'no trades'})")
+            if not n_book or not tr.height:
+                stats["empty_hours"].append(f"{d} {h:02d}:00 ({'no book' if not n_book else 'no trades'})")
         for table in PERP_TABLES if venue in PERPS else ():
             d0 = datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
             df = _read_hour(_files_for(idx[table], d0, 24), d0, PERP_TABLES[table], 24)

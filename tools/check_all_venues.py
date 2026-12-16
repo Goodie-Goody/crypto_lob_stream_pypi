@@ -8,7 +8,8 @@ one line per series and writes WORK/check.csv. PROBLEM lines say what failed:
 
   book valid < 90% of seconds; crossed > 1%; mid more than 5 bps from the last trade
   (median); minute returns that do not move with the same coin on Binance spot
-  (correlation < 0.8); for perpetuals, no open interest or funding.
+  (correlation < 0.8); order-book OFI that does not rise and fall with the price in the
+  same minute (correlation < 0.2); for perpetuals, no open interest or funding.
 
 It also reports how often depth within 2 bps could be measured at all: Kraken
 records 25 levels, which may not reach 2 bps from the mid."""
@@ -62,6 +63,9 @@ for s in series:
                mid_gap_bps=gap, spread_bps=f["book_spread_bps_mean"].median() if "book_spread_bps_mean" in f.columns else None,
                depth2_usd=f["book_depth_2bps_mean"].median() if "book_depth_2bps_mean" in f.columns else None,
                depth2_measured=mean(f, "qc_book_depth_2bps_coverage"),
+               ofi_vs_return=f.select(pl.corr("ofi_book_l5_60s", "mid_ret_60s")).item(),
+               slip100k_bps=f["slip_buy_100k_bps_mean"].median(), slip100k_known=mean(f, "qc_slip_100k_coverage"),
+               slip500k_known=mean(f, "qc_slip_500k_coverage"), eff_spread=f["eff_spread_bps"].median(),
                outage_s=f["qc_book_outage_s"].sum() if "qc_book_outage_s" in f.columns else None,
                contract=st.get("contract_size"), not_trades=st.get("not_trades_dropped"),
                repeats=st.get("repeated_trades_dropped"), peak_mb=res[-1].get("pid_rss_mb"),
@@ -73,6 +77,8 @@ for s in series:
         p.append("book crossed > 1%")
     if gap is None or gap > 5:
         p.append("mid far from trades")
+    if row["ofi_vs_return"] is None or not row["ofi_vs_return"] >= 0.2:
+        p.append("order-book OFI does not move with price")
     if s.partition(".")[0] in PERPS:
         row.update(oi_usd=f["oi_quote"].median(), funding_known=1 - f["funding_rate"].null_count() / f.height,
                    liq_known=mean(f, "qc_liq_known"), liq_usd=f["liq_long_quote"].sum() + f["liq_short_quote"].sum())

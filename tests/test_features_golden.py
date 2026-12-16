@@ -23,7 +23,8 @@ GOLD = Path(__file__).parent / "data" / "features_golden"
 def test_features_equal_maic(tmp_path):
     src = json.loads((GOLD / "SOURCE.json").read_text())
     run_export(GOLD / "capture", tmp_path, [src["series"]], date(2025, 6, 30), date(2025, 7, 1))
-    res = build_features(str(tmp_path), str(tmp_path), [src["series"]], date(2025, 7, 1), date(2025, 7, 1), log=None)
+    res = build_features(str(tmp_path), str(tmp_path), [src["series"]], date(2025, 7, 1), date(2025, 7, 1),
+                         log=None, extra=False)
     assert [r["status"] for r in res] == ["ok"]
     got = read_features(str(tmp_path), src["series"])
     want = pl.read_parquet(GOLD / "expected_features.parquet")

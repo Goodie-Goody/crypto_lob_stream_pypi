@@ -184,6 +184,8 @@ def main():
     feat_parser.add_argument("--workers", type=int, default=1, help="series built in parallel")
     feat_parser.add_argument("--events", action="store_true",
                              help="also find stress events (needs 3+ days; 7+ to match the paper)")
+    feat_parser.add_argument("--no-extra", action="store_true",
+                             help="only the MAIC study's columns (and funding etc. for perpetuals)")
     feat_parser.add_argument("--overwrite", action="store_true", help="rebuild months already built")
 
     # -- stream subcommand (default behaviour)
@@ -257,7 +259,7 @@ def run_features(args):
                    _contract_sizes(args.contract_size))
     from .features import build_features, read_features, stress_events
     res = build_features(raw_root, args.out, args.series, start, end, workers=args.workers,
-                         overwrite=args.overwrite)
+                         overwrite=args.overwrite, extra=not args.no_extra)
     if any(r["status"] == "error" for r in res):
         sys.exit("some months failed; see the lines above")
     if args.events:

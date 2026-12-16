@@ -618,9 +618,9 @@ The same code computes the same columns everywhere, so a column means the same t
 | `okx_swap` | Quantities are sent in contracts and converted to coins. The contract size is checked against OKX's own open interest (sent in contracts and in USD), and a mismatch is an error. For a coin the package doesn't know, the size is measured from open interest, or given with `--contract-size okx_swap.SYMBOL=SIZE` |
 | `binance_futures` | Messages are chained by previous id, allowing for the normal overlap after a REST snapshot. Rows in the trade stream with zero price and size, which are not trades, are dropped |
 | `kraken` | Levels pushed out of the recorded 25 per side are removed from the book (Kraken doesn't announce them) |
-| `coinbase`, `kraken` | There are no sequence ids, so a disconnect can't be seen in the updates. It is recognised from the silence before a fresh snapshot (3+ s), or any silence of 5+ minutes |
+| `coinbase`, `kraken` | There are no sequence ids, so a disconnect can't be seen in the updates. It is recognised from the silence before a fresh snapshot (3+ s), or any silence of a minute or more |
 
-Every series outside the three study venues also has `qc_book_outage_s`, the seconds of the minute lost to such an outage; those seconds give no book numbers. Trade columns are not blanked for outages shorter than an hour, so check it before reading a zero-trade minute as calm.
+Every series also has `qc_book_outage_s`, the seconds of the minute lost to such an outage. Outside the three study venues those seconds give no book numbers; the study's own columns keep MAIC's rules. Trade columns are not blanked for outages shorter than an hour, so check it before reading a zero-trade minute as calm.
 
 **Kraken's book is shallow.** A depth band is left empty when the 25 recorded levels don't reach it, so `book_depth_2bps_*` can be missing (see `qc_book_depth_2bps_coverage`), and stress events, which use 2-bp depth, with it. `EventConfig(measure="book_depth_1bps_min")` is an alternative.
 
@@ -636,6 +636,28 @@ Every series outside the three study venues also has `qc_book_outage_s`, the sec
 
 Binance sends at most one liquidation per symbol per second, so its liquidation totals are a lower bound.
 
+### More columns (0.12.0)
+
+After MAIC's columns, every exchange gets these. `{w}` is 60, 300 and 900; "quote" is USDT or USD. `--no-extra` (or `extra=False`) leaves them out.
+
+| Columns | Meaning |
+|---|---|
+| `ofi_book_l1_quote`, `_l5_`, `_l10_`; `ofi_book_l{1,5,10}_{w}s` | **Order-book** order-flow imbalance ([Cont, Kukanov & Stoikov](https://arxiv.org/abs/1011.6402)) over the best 1, 5 and 10 levels: per minute, and per window divided by the average size of those levels |
+| `bid_added_quote`, `bid_removed_quote`, `ask_added_quote`, `ask_removed_quote` | size added to and removed from the best 10 levels. Removed means cancelled **or** traded; the feeds don't say which |
+| `imb_l{1,5,10}_{mean,last}`, `microprice_dev_bps_{mean,last}` | bid/ask size imbalance, and the size-weighted price against the mid |
+| `{bid,ask}_depth_{2,5,10}bps_{mean,min}` | each side of `book_depth_*` |
+| `slip_{buy,sell}_{10,100,500}k_bps_{mean,max}` | cost against the mid of a market order of 10k, 100k or 500k. Empty when the recorded book wasn't deep enough (`qc_slip_{n}k_coverage`), which is common for 500k on Kraken (25 levels) and Bybit (50) |
+| `eff_spread_bps`, `eff_spread_bps_{w}s` | what traders paid: twice the distance of each trade from the mid just before it, weighted by value |
+| `mid_open`, `mid_high`, `mid_low`, `mid_ret_{w}s` | mid price within the minute, and its log change |
+| `jump_share_{300,900}s` | share of price variance that came in jumps (bipower variation on 10-second returns) |
+| `trade_gap_cv_{w}s` | burstiness of trading: about 1 when trades arrive at random, higher in bursts |
+
+**Two different OFIs.** MAIC's `OFI_{w}s` is the imbalance of *trades*. `ofi_book_*` is the imbalance of changes in the *order book*, which is what most papers call OFI.
+
+Exchanges send book updates in batches (Binance every 100 ms), so changes that cancel out within a batch can't be seen. Compare `added`, `removed` and `ofi_book_*` across exchanges with that in mind.
+
+Sums over a minute are empty when the book was valid for under 90% of it.
+
 `tools/check_all_venues.py` builds every series in a real capture and reports whether each book, price and open-interest figure holds up.
 
 **Where the code comes from.** This is the feature pipeline of the MAIC liquidity-stress study ([github.com/Goodie-Goody/maic](https://github.com/Goodie-Goody/maic)), copied unchanged into `crypto_lob_stream/features/_maic` with only its import paths rewritten. A test (`tests/test_features_golden.py`) checks that the package's features equal, column for column, those MAIC itself builds from the same capture. On 8–13 Dec 2026, features built from our own capture matched those built from an independent archive (CryptoHFTData) for nine series: 2-bp depth rank correlation 0.999, median difference 0, and every stress event matched within two minutes. Trade counts agreed (rank correlation ≥ 0.99) except on OKX ETH and SOL, where OKX's merged fills (see `fill_count`) lower the count.
@@ -649,7 +671,7 @@ Binance sends at most one liquidation per symbol per second, so its liquidation 
 - **Features for every exchange and any coin**: Coinbase, Kraken and the Binance, Bybit and OKX perpetuals join spot Binance, Bybit and OKX. `--series` also accepts an exchange name or `all`.
 - **Funding, open-interest and liquidation columns** for perpetuals.
 - **`export`** covers the same exchanges.
-- Spot Binance, Bybit and OKX features are unchanged.
+- **Order-book OFI, depth per side, trading cost, effective spread and more** on every exchange (see above). MAIC's own columns are unchanged and still come first.
 
 ## What changed in 0.11.0
 

@@ -96,7 +96,7 @@ def test_same_market_gives_the_same_features(tmp_path, venue):
     assert [r["status"] for r in res] == ["ok"], res
     q = res[0]["quality"]
     assert q["book_gaps"] in (0, None) and q["book_outage_s"] == 0
-    # log returns of price differ only by rounding; everything else is the golden table
+    # prices and sizes differ only by rounding
     _assert_golden(read_features(str(tmp_path), SERIES[venue]))
 
 
@@ -324,3 +324,22 @@ def test_cli_all(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert sorted(p.name for p in (tmp_path / "out" / "features").iterdir()) == ["coinbase.BTCUSD", "okx_swap.BTCUSDT"]
+
+
+@pytest.mark.parametrize("name", ["2025-07-01-010030", "2025-07-01"])
+@pytest.mark.parametrize("venue", ["binance_futures", "okx_swap", "coinbase", "kraken"])
+def test_no_rows_lost_whatever_the_file_size(tmp_path, venue, name):
+    """Busy hours are written in pieces; a capture saved hourly or daily must still come out whole."""
+    _as_venue(tmp_path / "cap", venue)
+    want = 0
+    for t in ("depth", "snapshots", "trades"):
+        p = tmp_path / "cap" / t / venue / FOLDER[venue] / "2025-07-01.parquet"
+        d = pl.read_parquet(p).filter(pl.col("timestamp_ms") < T0 + 3_600_000)
+        p.unlink()
+        d.write_parquet(p.with_name(f"{name}.parquet"))
+        want += d.height if t != "trades" else 0
+    st = export_series(tmp_path / "cap", tmp_path, SERIES[venue], D1, D1)
+    assert st["book_rows"] == want
+    path = next((tmp_path / "raw" / venue / "orderbook").rglob("00.parquet"))
+    out = pl.read_parquet(path)
+    assert out.height == want and out["event_time"].is_sorted()
