@@ -64,7 +64,7 @@ def test_okx_ids_map_to_prev_final(tmp_path):
 
 def test_unsupported_venue(tmp_path):
     with pytest.raises(ValueError):
-        export_series(tmp_path, tmp_path, "kraken.BTCUSD", date(2025, 12, 7), date(2025, 12, 7))
+        export_series(tmp_path, tmp_path, "bitmex.BTCUSD", date(2025, 12, 7), date(2025, 12, 7))
 
 
 def test_run_loop_runs_a_coroutine():

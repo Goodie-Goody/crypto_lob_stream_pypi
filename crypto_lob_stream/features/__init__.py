@@ -21,7 +21,13 @@ The CLI does all three: ``crypto-lob-stream features --src ./data --out ./work .
 
 Books are rebuilt month by month in order, each month starting from the book
 the previous month ended with (saved under ``book_state/``), so a re-run skips
-finished months and a later run extends them. Spot Binance, Bybit and OKX.
+finished months and a later run extends them.
+
+Every exchange the package records works: spot Binance, Bybit, OKX, Coinbase and
+Kraken, and Binance, Bybit and OKX perpetuals, for any symbol. Spot Binance, Bybit
+and OKX are the MAIC study's venues and give exactly its columns. The others give
+the same columns plus ``qc_book_outage_s`` (see ``extended``), and perpetuals also
+funding, open interest and liquidations (see ``perps``).
 
 Needs: pip install "crypto-lob-stream[features]" (polars, numpy, numba).
 """
@@ -35,6 +41,7 @@ from datetime import date, timedelta
 from multiprocessing import get_context
 from typing import Callable, Iterable
 
+from ..venues import SPOT_PAPER, canonical_series
 from ._maic.config import EventConfig, FeatureConfig
 
 # The MAIC paper's settings (configs/v2_base.yaml): one-minute bars; windows of
@@ -71,11 +78,12 @@ def _jobs_for_series(sid: str, raw_root: str, out_root: str, months, cfg: Featur
 
 def _run_series(jobs: list[dict]) -> list[dict]:
     """Months of one series, in order (each continues the previous month's book)."""
-    from ._maic.data.feature_jobs import run_job
+    from ._maic.data.feature_jobs import run_job as study_job
+    from .extended import run_job as extended_job
     os.environ.setdefault("POLARS_MAX_THREADS", "1")
     out = []
     for job in jobs:
-        r = run_job(job)
+        r = (study_job if job["sid"].partition(".")[0] in SPOT_PAPER else extended_job)(job)
         out.append(r)
         if r["status"] == "error":
             break                             # later months would start from a missing book
@@ -95,7 +103,7 @@ def build_features(raw_root: str, out_root: str, series: Iterable[str], start: d
     ``save_photos=True`` also stores per-second book photos (large)."""
     from ._maic import io
     from ._maic.data.feature_jobs import months_between
-    series = list(series)
+    series = list(dict.fromkeys(canonical_series(s) for s in series))
     months = months_between(start, end)
     have = io.list_all(io.join(out_root, "features")) | io.list_all(io.join(out_root, "book_state"))
     todo = {s: _jobs_for_series(s, raw_root, out_root, months, config, have, overwrite, with_book, save_photos)
@@ -129,6 +137,7 @@ def read_features(out_root: str, series: str, columns: list[str] | None = None):
     import polars as pl
 
     from ._maic import io
+    series = canonical_series(series)
     paths = sorted(p for p in io.list_all(io.join(out_root, "features", series)) if p.endswith(".parquet"))
     if not paths:
         raise FileNotFoundError(f"no features for {series} under {out_root}/features")
