@@ -214,7 +214,7 @@ def reconstruct(
     book = BookReconstructor(max_depth=max_depth, exchange=exchange)
     book.load_snapshot(snapshot_rows)
 
-    started = clock_set_back = False      # for feeds without sequence ids
+    started, clock_set_back, last_skipped = False, False, 0      # for feeds without sequence ids
     depth_files = sorted(depth_dir.glob("*.parquet"))
     for f in depth_files:
         table = pq.read_table(str(f))
@@ -228,6 +228,12 @@ def reconstruct(
             if not started:
                 start = next((i for i, r in enumerate(rows) if r["timestamp_ms"] >= snapshot_ts
                               or (r.get("exchange_ts") or 0) > snapshot_anchor_id), len(rows))
+                # A step back among the rows about to be left out: some may really be from
+                # after the snapshot. One over an hour before it is taken to be unrelated.
+                for r in rows[:start]:
+                    if r["timestamp_ms"] < last_skipped and snapshot_ts - r["timestamp_ms"] < 3_600_000:
+                        clock_set_back = True
+                    last_skipped = r["timestamp_ms"]
                 rows, started = rows[start:], start < len(rows)
             clock_set_back = clock_set_back or any(r["timestamp_ms"] < snapshot_ts for r in rows)
         else:

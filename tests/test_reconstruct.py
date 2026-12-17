@@ -335,3 +335,20 @@ def test_clock_set_back_right_after_the_snapshot_keeps_updates_and_warns(tmp_pat
     """The first update after the snapshot carries an earlier receive time; the exchange's time gives it away."""
     with pytest.warns(UserWarning, match="clock was set back"):
         assert _replay_coinbase(tmp_path, [(99_900, 100.0, 0.0, 100_020), (100_100, 98.0, 3.0)]) == {98.0: 3.0}
+
+
+@pytest.mark.parametrize("files", [
+    [[(99_990, 99.0, 2.0), (99_900, 99.0, 0.0), (100_100, 98.0, 3.0)]],
+    [[(99_990, 99.0, 2.0)], [(99_900, 99.0, 0.0), (100_100, 98.0, 3.0)]],
+], ids=["one file", "across files"])
+def test_clock_set_back_among_the_rows_left_out_warns(tmp_path, files):
+    """Neither clock puts the 99900 row after the snapshot, but the step back shows it might be."""
+    with pytest.warns(UserWarning, match="clock was set back"):
+        _replay_coinbase(tmp_path, *files)
+
+
+def test_old_clock_correction_does_not_warn(tmp_path):
+    """One made hours before the snapshot says nothing about which rows came after it."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _replay_coinbase(tmp_path, [(-9_000_000, 99.0, 2.0), (-9_000_100, 99.0, 1.0), (100_100, 98.0, 3.0)])
