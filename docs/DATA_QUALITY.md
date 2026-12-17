@@ -8,13 +8,15 @@ Two independent checks run while data is captured, and a third can be run on fil
 
 On by default (`detect_gaps=True`) for exchanges with real sequence numbers (see the [table of exchanges](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#supported-exchanges--features)). After every depth message, the new message's `first_update_id` is checked against the previous message's `last_update_id`; a mismatch means updates were missed and is logged plus written to a `gaps/` table (also checked at the very first live message after a connection, against the snapshot's own update id). Not meaningful for Coinbase/Kraken, which lack a real per-message sequence number — skipped automatically there rather than producing meaningless rows.
 
-When a gap is detected and `resync_on_gap=True` (default), a fresh snapshot is fetched automatically wherever a REST endpoint exists (Binance, Binance Futures). For socket-snapshot exchanges (OKX, Bybit family) there's no independent way to re-fetch just a snapshot without a full reconnect, so today this case logs and records the gap; the next automatic reconnect re-establishes a clean snapshot.
+When updates were missed and `resync_on_gap=True` (default), a fresh snapshot is requested automatically wherever a REST endpoint exists (Binance, Binance Futures). The request can fail, so check that a later snapshot is there. A negative `gap_size` means the exchange's counter went backwards; that is recorded, but no snapshot is requested. For socket-snapshot exchanges (OKX, Bybit family) there's no independent way to re-fetch just a snapshot without a full reconnect, so today this case logs and records the gap; the next automatic reconnect re-establishes a clean snapshot.
 
 ## Checksum verification (Kraken)
 
 Off by default (`verify_checksums=True` to enable). For Kraken, a live top-of-book mirror is maintained per asset and verified against the CRC32 checksum Kraken sends on every `book` message. This is a correctness check on the book reconstruction logic itself, independent of and complementary to gap detection. Mismatches are logged and written to a `checksums/` table.
 
 ```python
+from crypto_lob_stream import LOBStreamer
+
 streamer = LOBStreamer(
     assets=["BTC/USD"],
     exchange="kraken",
@@ -43,5 +45,7 @@ print(summarize(results))
 | As recorded, from 0.9.2 on | your `flush_interval` (300 unless you changed it) |
 | After `compact()` or `compact_tree()` | the granularity: 86400 for `"day"`, and so on |
 | Named by the hour, from before 0.9.2 | 3600 (the function's default) |
+
+A flag is a reason to look, not proof of lost data: the check compares the first and last row of each file, so a quiet market can be flagged too.
 
 Leave `snapshots/` out. A snapshot is taken once per connection, so a healthy one always looks thin.

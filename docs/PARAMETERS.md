@@ -31,6 +31,8 @@
 Hook into every trade, depth, gap, or checksum-failure event as it arrives, for live monitoring or piping into your own sink:
 
 ```python
+from crypto_lob_stream import LOBStreamer
+
 def on_trade(record):
     print(f"{record['exchange']} {record['asset']} {record['price']} x {record['quantity']}")
 

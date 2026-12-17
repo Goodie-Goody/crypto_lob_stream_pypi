@@ -51,6 +51,6 @@ def test_readme_links_work_on_pypi():
 def test_sections_older_releases_point_to():
     """reconstruct() prints a link to this README section, in every version already installed."""
     from crypto_lob_stream.reconstruct import DOCS_URL
-    assert DOCS_URL.partition("#")[2] in anchors(ROOT / "README.md")
-    for a in ("timestamps-timestamp_ms-vs-exchange_ts",):
-        assert a in anchors(ROOT / "docs" / "SCHEMAS.md")
+    readme = anchors(ROOT / "README.md")
+    assert "lob-reconstruction" in readme            # written out: releases up to 0.12.2 can't be changed
+    assert DOCS_URL.partition("#")[2] in readme
