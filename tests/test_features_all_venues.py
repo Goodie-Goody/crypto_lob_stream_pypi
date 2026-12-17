@@ -343,3 +343,13 @@ def test_no_rows_lost_whatever_the_file_size(tmp_path, venue, name):
     path = next((tmp_path / "raw" / venue / "orderbook").rglob("00.parquet"))
     out = pl.read_parquet(path)
     assert out.height == want and out["event_time"].is_sorted()
+
+
+def test_out_option_after_a_subcommand(tmp_path, monkeypatch):
+    """'--out' of a subcommand must not be read as a short form of the main '--output' (Python < 3.12)."""
+    from crypto_lob_stream import cli
+    seen = {}
+    monkeypatch.setattr(cli, "run_manifest", lambda folder, out: seen.update(out=out))
+    monkeypatch.setattr(sys, "argv", ["crypto-lob-stream", "manifest", str(tmp_path), "--out", "m.csv"])
+    cli.main()
+    assert seen == {"out": "m.csv"}

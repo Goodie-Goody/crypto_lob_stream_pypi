@@ -671,6 +671,7 @@ Sums over a minute are empty when the book was valid for under 90% of it.
 - **Features for every exchange and any coin**: Coinbase, Kraken and the Binance, Bybit and OKX perpetuals join spot Binance, Bybit and OKX. `--series` also accepts an exchange name or `all`.
 - **Funding, open-interest and liquidation columns** for perpetuals.
 - **`export`** covers the same exchanges.
+- **Fixed:** `features --out` and `manifest --out` were refused on Python 3.10 and 3.11. Options of the main command can no longer be shortened (write `--output-dir` in full).
 - **Order-book OFI, depth per side, trading cost, effective spread and more** on every exchange (see above). MAIC's own columns are unchanged and still come first.
 
 ## What changed in 0.11.0

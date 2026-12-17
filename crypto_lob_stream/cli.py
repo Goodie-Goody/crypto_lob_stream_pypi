@@ -120,6 +120,9 @@ def run_manifest(root: str, out: str = None):
 def main():
     _check_path_warning()
     parser = argparse.ArgumentParser(
+        # Before Python 3.12 a shortened option here ("--out" for "--output") is
+        # looked for even after a subcommand, so "features --out X" was refused.
+        allow_abbrev=False,
         prog="crypto-lob-stream",
         description="Stream Level 2 order book and trade data from major crypto exchanges to local disk or GCS.",
     )
