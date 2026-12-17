@@ -731,7 +731,7 @@ If you use this package in research, please cite it; see `CITATION.cff` (GitHub 
 
 ## Hugging Face dataset
 
-Order book, trade, and (for perpetual futures venues) funding, liquidation, and open-interest data across all eight supported exchanges are recorded with this package and published freely every day on Hugging Face, [`Goooddy/crypto-lob-stream`](https://huggingface.co/datasets/Goooddy/crypto-lob-stream) (DOI [10.57967/hf/9645](https://doi.org/10.57967/hf/9645)), with a daily data-quality report, checksums and a data dictionary. See the dataset card for current coverage and known limitations.
+Order book, trade, and (for perpetual futures venues) funding, liquidation, and open-interest data across all eight supported exchanges are recorded with this package and published freely every day on Hugging Face, [`Goooddy/crypto-lob-stream`](https://huggingface.co/datasets/Goooddy/crypto-lob-stream) (DOI [10.57967/hf/12530](https://doi.org/10.57967/hf/12530)), with a daily data-quality report, checksums and a data dictionary. See the dataset card for current coverage and known limitations.
 
 ---
 
