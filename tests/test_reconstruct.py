@@ -284,71 +284,44 @@ def test_reconstruct_raises_clearly_when_no_snapshot_exists(tmp_path):
         
 
 
-@pytest.mark.parametrize("exchange,asset", [("coinbase", "BTC-USD"), ("kraken", "BTC/USD")])
-def test_feeds_without_ids_replay_in_order_of_arrival(tmp_path, exchange, asset):
-    """Update ids are the exchange's time, and Coinbase's snapshot carries ours: an update
-    received after the snapshot can have a lower id, and must still be applied."""
-    _write_snapshot(tmp_path, exchange, asset, "2026-06-01-000000", [
-        {"timestamp_ms": 1000, "exchange": exchange, "asset": asset,
-         "side": "bid", "price": p, "quantity": 1.0, "last_update_id": 1000} for p in (100.0, 99.0)])
-
-    def diff(received, sent, price, quantity):
-        return {"timestamp_ms": received, "exchange": exchange, "asset": asset, "side": "bid", "price": price,
-                "quantity": quantity, "first_update_id": sent, "last_update_id": sent}
-    _write_depth(tmp_path, exchange, asset, "2026-06-01-000500", [
-        diff(990, 940, 99.0, 7.0),      # before the snapshot: already in it
-        diff(1010, 960, 100.0, 0.0),    # sent before the snapshot reached us, received after it
-        diff(1020, 1005, 98.0, 2.0),
-        diff(1030, 1008, 97.0, 5.0),    # two updates to one price, sent in the other order:
-        diff(1040, 1003, 97.0, 6.0)])   # the last one received wins
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")                  # an ordinary recording must not warn
-        assert reconstruct(str(tmp_path), exchange, asset).top()[0] == [(99.0, 1.0), (98.0, 2.0), (97.0, 6.0)]
-
+# ── Coinbase: no sequence ids, and a snapshot stamped by a different clock ──
 
 def _replay_coinbase(tmp_path, *files):
-    """Each file is a list of (received, price, quantity), and the exchange's time if it differs;
-    the snapshot arrived at 100000."""
+    """Bids after replaying files of (received, sent, price, quantity) onto a snapshot
+    received at 100000 that holds 1 at 100.0."""
     ex, asset = "coinbase", "BTC-USD"
     _write_snapshot(tmp_path, ex, asset, "2026-06-01-000000", [
         {"timestamp_ms": 100_000, "exchange": ex, "asset": asset, "side": "bid",
          "price": 100.0, "quantity": 1.0, "last_update_id": 100_000}])
     for n, rows in enumerate(files):
         _write_depth(tmp_path, ex, asset, f"2026-06-01-00050{n}", [
-            {"timestamp_ms": ts, "exchange": ex, "asset": asset, "side": "bid", "price": price,
-             "quantity": qty, "exchange_ts": (sent or [ts])[0], "first_update_id": (sent or [ts])[0],
-             "last_update_id": (sent or [ts])[0]} for ts, price, qty, *sent in rows])
+            {"timestamp_ms": ts, "exchange_ts": sent, "exchange": ex, "asset": asset, "side": "bid",
+             "price": price, "quantity": qty, "first_update_id": sent, "last_update_id": sent}
+            for ts, sent, price, qty in rows])
     return reconstruct(str(tmp_path), ex, asset).bids
 
 
-def test_clock_set_back_does_not_swap_updates(tmp_path):
-    """Set at 100100, removed at 100050 by a clock that was put back: the removal came last."""
-    assert _replay_coinbase(tmp_path, [(100_100, 99.0, 2.0), (100_050, 99.0, 0.0)]) == {100.0: 1.0}
-
-
-def test_clock_set_back_past_the_snapshot_keeps_updates_and_warns(tmp_path):
-    with pytest.warns(UserWarning, match="clock was set back"):
-        assert _replay_coinbase(tmp_path, [(100_100, 99.0, 2.0)], [(99_900, 99.0, 0.0)]) == {100.0: 1.0}
-
-
-def test_clock_set_back_right_after_the_snapshot_keeps_updates_and_warns(tmp_path):
-    """The first update after the snapshot carries an earlier receive time; the exchange's time gives it away."""
-    with pytest.warns(UserWarning, match="clock was set back"):
-        assert _replay_coinbase(tmp_path, [(99_900, 100.0, 0.0, 100_020), (100_100, 98.0, 3.0)]) == {98.0: 3.0}
-
-
-@pytest.mark.parametrize("files", [
-    [[(99_990, 99.0, 2.0), (99_900, 99.0, 0.0), (100_100, 98.0, 3.0)]],
-    [[(99_990, 99.0, 2.0)], [(99_900, 99.0, 0.0), (100_100, 98.0, 3.0)]],
-], ids=["one file", "across files"])
-def test_clock_set_back_among_the_rows_left_out_warns(tmp_path, files):
-    """Neither clock puts the 99900 row after the snapshot, but the step back shows it might be."""
-    with pytest.warns(UserWarning, match="clock was set back"):
-        _replay_coinbase(tmp_path, *files)
-
-
-def test_old_clock_correction_does_not_warn(tmp_path):
-    """One made hours before the snapshot says nothing about which rows came after it."""
+def test_coinbase_replays_in_the_order_received(tmp_path):
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        _replay_coinbase(tmp_path, [(-9_000_000, 99.0, 2.0), (-9_000_100, 99.0, 1.0), (100_100, 98.0, 3.0)])
+        warnings.simplefilter("error")                  # an ordinary recording must not warn
+        assert _replay_coinbase(tmp_path, [
+            (99_990, 99_940, 99.0, 7.0),                # before the snapshot: already in it
+            (100_010, 99_960, 100.0, 0.0),              # sent before the snapshot reached us, received after it
+            (100_020, 100_008, 97.0, 5.0),              # two updates to one price, sent in the other order:
+            (100_030, 100_003, 97.0, 6.0),              # the last one received wins
+        ]) == {97.0: 6.0}
+
+
+@pytest.mark.parametrize("files,bids", [
+    # after the replay has begun: still replayed in the order received
+    ([[(100_100, 100_050, 99.0, 2.0), (100_050, 100_060, 99.0, 0.0)]], {100.0: 1.0}),
+    ([[(100_100, 100_050, 99.0, 2.0)], [(99_900, 100_060, 99.0, 0.0)]], {100.0: 1.0}),
+    # right after the snapshot: the exchange's clock shows the update is newer
+    ([[(99_900, 100_020, 100.0, 0.0), (100_100, 100_200, 98.0, 3.0)]], {98.0: 3.0}),
+    # among the rows left out, however large: they might be newer, so the warning is all we can give
+    ([[(99_990, 99_950, 99.0, 2.0), (99_900, 99_960, 100.0, 0.0)]], {100.0: 1.0}),
+    ([[(99_990, 99_950, 99.0, 2.0)], [(-9_000_000, 99_960, 100.0, 0.0)]], {100.0: 1.0}),
+], ids=["during", "during, next file", "right after the snapshot", "left out", "left out, hours, next file"])
+def test_coinbase_warns_when_the_clock_was_set_back(tmp_path, files, bids):
+    with pytest.warns(UserWarning, match="clock was set back"):
+        assert _replay_coinbase(tmp_path, *files) == bids

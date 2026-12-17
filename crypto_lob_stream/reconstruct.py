@@ -8,8 +8,6 @@ import warnings
 
 import pyarrow.parquet as pq
 
-from .venues import NO_IDS
-
 DOCS_URL = "https://github.com/Goodie-Goody/crypto_lob_stream_pypi#lob-reconstruction"
 
 # Sensible default max_depth per exchange, matching what each exchange's
@@ -214,38 +212,32 @@ def reconstruct(
     book = BookReconstructor(max_depth=max_depth, exchange=exchange)
     book.load_snapshot(snapshot_rows)
 
-    started, clock_set_back, last_skipped = False, False, 0      # for feeds without sequence ids
-    depth_files = sorted(depth_dir.glob("*.parquet"))
-    for f in depth_files:
-        table = pq.read_table(str(f))
-        if exchange in NO_IDS:
-            # No sequence ids. Coinbase's snapshot carries our clock and its updates the
-            # exchange's, so comparing the two drops updates sent just before the snapshot
-            # arrived. Use the order of arrival, which is the order of the rows: start at
-            # the first one that either clock puts after the snapshot and keep all that
-            # follow, unsorted, because our own clock can be set back while recording.
-            rows = table.to_pylist()
-            if not started:
-                start = next((i for i, r in enumerate(rows) if r["timestamp_ms"] >= snapshot_ts
-                              or (r.get("exchange_ts") or 0) > snapshot_anchor_id), len(rows))
-                # A step back among the rows about to be left out: some may really be from
-                # after the snapshot. One over an hour before it is taken to be unrelated.
-                for r in rows[:start]:
-                    if r["timestamp_ms"] < last_skipped and snapshot_ts - r["timestamp_ms"] < 3_600_000:
-                        clock_set_back = True
-                    last_skipped = r["timestamp_ms"]
-                rows, started = rows[start:], start < len(rows)
-            clock_set_back = clock_set_back or any(r["timestamp_ms"] < snapshot_ts for r in rows)
+    last_ts, started, clock_set_back = 0, False, False
+    for f in sorted(depth_dir.glob("*.parquet")):
+        rows = pq.read_table(str(f)).to_pylist()
+        if exchange == "coinbase":
+            # Its updates carry the exchange's time and its snapshot ours, so the ids can't
+            # be compared. Replay in the order received, which is the order of the rows,
+            # from the first one that either clock puts after the snapshot.
+            received = []
+            for r in rows:
+                ts = r["timestamp_ms"]
+                if not started and (ts >= snapshot_ts or (r.get("exchange_ts") or 0) > snapshot_ts):
+                    started, last_ts = True, snapshot_ts
+                clock_set_back = clock_set_back or ts < last_ts
+                last_ts = ts
+                if started:
+                    received.append(r)
+            rows = received
         else:
-            rows = [r for r in table.to_pylist() if r["last_update_id"] > snapshot_anchor_id]
+            rows = [r for r in rows if r["last_update_id"] > snapshot_anchor_id]
             rows.sort(key=lambda r: r["last_update_id"])
         if rows:
             book.apply_diffs(rows)
 
     if clock_set_back:
         warnings.warn(
-            f"The recorder's clock was set back around the latest {exchange}/{asset} snapshot, and "
-            f"{exchange} sends no sequence ids, so it can't be known for certain which updates came "
-            f"after it. Some price levels may be wrong until the next snapshot.",
-            UserWarning, stacklevel=2)
+            f"The recorder's clock was set back during this {exchange}/{asset} recording, and {exchange} "
+            f"sends no sequence ids, so it isn't certain which updates came after the snapshot. "
+            f"Some price levels may be wrong.", UserWarning, stacklevel=2)
     return book
