@@ -4,7 +4,7 @@
 
 ## 0.12.4
 
-- **Fixed: `next_funding_ms` on `okx_swap` was one settlement too late.** It was filled from OKX's `nextFundingTime`, which is the settlement after the coming one; it now comes from `fundingTime`. The funding rate itself was right, and features don't use this column. **Files recorded with 0.12.3 or earlier:** subtract one funding interval, normally 8 hours.
+- **Fixed: `next_funding_ms` on `okx_swap` was one settlement too late.** It was filled from OKX's `nextFundingTime`, which is the settlement after the coming one; it now comes from `fundingTime`. The funding rate itself was right, and features don't use this column. **Files recorded with 0.12.3 or earlier:** subtract one funding interval, normally 8 hours. You can tell them apart without knowing the version: in an old file the time is more than one interval ahead of `timestamp_ms`.
 
 ## 0.12.3
 
