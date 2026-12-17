@@ -1,0 +1,51 @@
+# Rebuilding the order book
+
+[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+
+A snapshot is the full book frozen at one instant. A diff is one change since the last message: a price level's size went up, went down, or the level disappeared entirely. Replaying a snapshot plus every diff after it, in order, rebuilds the book at any point in between — that's the entire idea. Diffs are used instead of repeatedly re-sending a full snapshot because almost every update only touches one or two price levels; re-sending hundreds of unchanged levels every time would be enormously wasteful.
+
+Reconstruct each exchange's book separately — never merge order books across exchanges. Binance's BTC/USDT and Kraken's BTC/USD are different markets with different participants and can briefly disagree on price; there's no single combined ladder to merge them into. Cross-exchange analysis means comparing books side by side, not collapsing them into one.
+
+## The ghost-level problem
+
+Every exchange in this package signals removal only one way: a diff explicitly setting a price level's quantity to `0`. None of them tell you when a level has simply drifted outside whatever depth you intend to track — it just stops sending updates for that price, and "nothing changed" looks identical to "this fell out of scope." A naive replay (apply every diff, remove only on `quantity == 0`) accumulates these **ghost levels** indefinitely: price levels that are no longer real but were never explicitly zeroed.
+
+This isn't a quirk of one exchange. [An independent 25-hour test against Binance](https://dev.to/oliverzehentleitner) (gap-free, sequence-validated, no pruning) ended with 20,758 tracked bid levels against a real ~1,000-level book — only 24% still matched reality. The fix in both his case and ours is the same: after every update, actively prune the book back to the depth you intend to maintain, rather than waiting for the exchange to tell you when a level should be dropped — for a level that's merely fallen out of scope, it never will. This is the exact bug already found and fixed in this package's own Kraken checksum mirror (see [Data quality](DATA_QUALITY.md#checksum-verification-kraken)); `reconstruct.py` applies the identical fix generally, for anyone reconstructing from any exchange's data.
+
+How exposed each exchange is depends on how narrow its tracked window is — narrower means drift happens more often, not "doesn't happen." Worth separating two genuinely different situations here: some of these numbers are hard ceilings the exchange itself enforces; others are just a depth this package happened to choose, which the underlying live stream isn't actually restricted to.
+
+| Exchange | What's actually captured | Is the ceiling exchange-enforced? |
+|---|---|---|
+| Kraken | `depth: 100` (25 up to 0.11.0) | Yes — a subscription parameter; the exchange will never send level 101 |
+| Bybit | `orderbook.50` | Yes — same idea, baked into the subscribed topic name |
+| Bybit linear | `orderbook.200` (`orderbook.50` up to 0.11.0) | Yes — same |
+| OKX / OKX swap | `books` channel | Yes — confirmed via OKX's own docs: the channel itself is a fixed 400 levels, not something we requested |
+| Binance / Binance Futures | REST snapshot requested at 1000 | **No** — 1000 is a depth *we* chose for the snapshot call; the live diff stream itself isn't capped, so without pruning the book can genuinely drift past 1000 over time |
+| Coinbase | `level2_batch`, full book | No known ceiling documented anywhere — there's no number to enforce |
+
+This applies identically across spot and futures — it's a property of the snapshot-plus-diff protocol shape every adapter shares, not something tied to market type.
+
+## Using the built-in reconstruction helper
+
+```python
+from crypto_lob_stream import reconstruct
+
+book = reconstruct("./lob_data", exchange="kraken", asset="BTC/USD")
+bids, asks = book.top(n=10)   # best 10 levels per side, correctly pruned
+```
+
+`reconstruct()` loads the most recent snapshot plus every depth diff after it from your output directory, replays them, and returns a `BookReconstructor` already pruned to a sensible default depth for that exchange (the table above). For Kraken and Bybit linear, whose depth changed in 0.12.0, the depth is inferred from the size of the snapshot: one of 25 levels or fewer (Kraken), or 50 or fewer (Bybit linear), is taken for an older capture. Pass `max_depth=` if a thin book makes that wrong; pass `max_depth=None` to disable pruning entirely (not recommended, for the reasons above). Requesting a depth deeper than what was actually captured — e.g. more than 100 for Kraken, 200 for Bybit linear or 50 for Bybit — can't recover data that was never subscribed to; `book.top(n=...)` returns whatever depth is actually available in that case, and raises a `UserWarning` naming the exchange, its real captured depth, and a link to the README, rather than silently handing back fewer rows than you asked for with no explanation.
+
+This operates entirely offline, on Parquet files already on disk. It doesn't run live or connect to any exchange — that's a deliberate scope boundary, not an oversight: a live, continuously-maintained in-memory book is a different job (one ccxt.pro already does), and this package is about capturing the event stream, not maintaining a live one.
+
+## Manual reconstruction
+
+If you're not using Python, or want full control over the replay:
+
+1. Load the nearest `snapshots/` file whose `timestamp_ms` precedes your target window. Its `last_update_id` is the anchor.
+2. Discard depth diff rows at or before the snapshot anchor. On Coinbase and Kraken, compare `timestamp_ms` instead and keep every row from the snapshot's `timestamp_ms` on: they have no sequence ids, and Coinbase's snapshot and updates are stamped by different clocks.
+3. Apply remaining diffs in ascending `last_update_id` order (`timestamp_ms` on Coinbase and Kraken). Each diff's `quantity` is the level's new total size, not a delta — set it directly, and remove the level when `quantity` is `0.0`.
+4. **After every update, prune back to your intended depth.** This step is the fix for the ghost-level problem above — without it, you will reproduce it.
+5. Cross-check against `gaps/` for that exchange/asset — any gap row covering your window means a contiguous diff sequence isn't available across that point. Treat the gap as a hard reset rather than reconstructing across it; start again from the next snapshot, after checking that there is one. Binance and Binance Futures request a snapshot after missed updates, but the request can fail, and none is made when the exchange's counter goes backwards (a negative `gap_size`).
+
+For exchanges with true sequence ids, the update ids give exact ordering and gap detection. For Coinbase and Kraken, the order of arrival is the ordering key, and Kraken's checksum table (if run with `verify_checksums=True`) is the integrity signal to check instead.

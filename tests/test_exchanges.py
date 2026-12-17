@@ -575,13 +575,15 @@ def test_other_exchanges_have_no_aux_connection():
         assert cls().aux_ws_url(["BTCUSDT"]) is None
 
 
-def test_parse_aux_message_defaults_to_parse_message():
+def test_parse_aux_message_defaults_to_parse_message(monkeypatch):
+    monkeypatch.setattr("crypto_lob_stream.exchanges.time.time", lambda: 1700000000.123)
     bf = BinanceFuturesExchange()
     raw = {
         "stream": "btcusdt@markPrice@1s",
         "data": {"E": 1700000000000, "p": "65010.5", "r": "0.0001", "T": 1700001800000},
     }
-    assert bf.parse_aux_message(raw) == bf.parse_message(raw)
+    aux = bf.parse_aux_message(raw)
+    assert aux and aux == bf.parse_message(raw)
 
 
 def test_binance_futures_snapshot_url_uses_fapi_host():
