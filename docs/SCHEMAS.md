@@ -2,14 +2,25 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
 
-Every table's `timestamp_ms` is local receive time; several also carry a separate, nullable `exchange_ts` — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) for the distinction and why it matters.
+Every table's `timestamp_ms` is local receive time; several also carry a separate, nullable `exchange_ts` — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) for the distinction and why it matters.
+
+## Timestamps: `timestamp_ms` vs `exchange_ts`
+
+Every trade, depth, funding, liquidation, and open-interest record carries two independent timestamps:
+
+- **`timestamp_ms`** — always this process's local receive time (or, for REST-polled data like `binance_futures` open interest, local parse time). Never populated from anything the exchange sends. Consistent across every exchange and record type, which makes it the right field to sort or join on when you need a single trustworthy clock across sources.
+- **`exchange_ts`** — the exchange's own event timestamp, kept separately, where the exchange actually provides one. Honestly `null` when it doesn't — never silently backfilled with local time, so a `null` here is a real signal ("this exchange/message didn't carry one"), not missing data.
+
+Keeping these separate — rather than blending them into one ambiguous `timestamp_ms`, as earlier versions of this package did for some record types — means `timestamp_ms` is reliable for ordering and joining across exchanges, while `exchange_ts` stays available for anything that specifically needs the exchange's own clock: cross-checking against exchange-side event logs, or measuring `timestamp_ms - exchange_ts` as an approximate per-exchange, per-message-type capture latency (network transit plus local processing) — a research angle this split makes newly possible.
+
+Coinbase and Kraken have no real exchange-assigned sequence number for `first_update_id`/`last_update_id`, so those two fields fall back to local receive time specifically when the exchange's own timestamp fails to parse — a separate, deliberate design choice from `exchange_ts`, which stays `null` in that same case rather than being backfilled. `first_update_id`/`last_update_id` need *some* usable ordering value on every row; `exchange_ts` doesn't carry that obligation.
 
 ## trades
 
 | Field | Type | Notes |
 |---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
+| timestamp_ms | int64 | Local receive time (Unix ms) — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
+| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
 | exchange | string | e.g. `binance` |
 | asset | string | Native symbol, e.g. BTCUSDT |
 | trade_id | int64 | Exchange trade ID (UUID-based IDs are hashed to a stable int) |
@@ -22,8 +33,8 @@ Every table's `timestamp_ms` is local receive time; several also carry a separat
 
 | Field | Type | Notes |
 |---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
+| timestamp_ms | int64 | Local receive time (Unix ms) — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
+| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
 | exchange | string | |
 | asset | string | |
 | side | string | bid or ask |
@@ -73,11 +84,11 @@ Matches are not written (that would be a row per update); only mismatches are pe
 
 | Field | Type | Notes |
 |---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
+| timestamp_ms | int64 | Local receive time (Unix ms) — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
+| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
 | exchange | string | |
 | asset | string | |
-| mark_price | float64 | `None` for `okx_swap` — see [Known limitations](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#known-limitations) |
+| mark_price | float64 | `None` for `okx_swap` — see [Known limitations](LIMITATIONS.md) |
 | funding_rate | float64 | |
 | next_funding_ms | int64 | Next funding settlement time (Unix ms) |
 
@@ -85,8 +96,8 @@ Matches are not written (that would be a row per update); only mismatches are pe
 
 | Field | Type | Notes |
 |---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
+| timestamp_ms | int64 | Local receive time (Unix ms) — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
+| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
 | exchange | string | |
 | asset | string | |
 | side | string | As each exchange sends it: the side of the liquidation **order** on Binance and OKX (`sell` = a long was liquidated), the side of the liquidated **position** on Bybit (`buy` = a long was liquidated) |
@@ -105,12 +116,12 @@ Every row is a forced position closure — the most direct real-time signal of l
 
 | Field | Type | Notes |
 |---|---|---|
-| timestamp_ms | int64 | Local receive/poll time (Unix ms) — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#timestamps-timestamp_ms-vs-exchange_ts) |
+| timestamp_ms | int64 | Local receive/poll time (Unix ms) — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
+| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) |
 | exchange | string | |
 | asset | string | |
 | open_interest | float64 | Total outstanding contracts/base currency |
-| open_interest_value | float64 | In quote currency (e.g. USD), where the exchange provides it. `None` for `binance_futures` — see [Known limitations](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#known-limitations) |
+| open_interest_value | float64 | In quote currency (e.g. USD), where the exchange provides it. `None` for `binance_futures` — see [Known limitations](LIMITATIONS.md) |
 
 Liquidations are the fire; open interest is the fuel — the two are meant to be read together for stress research, not separately.
 

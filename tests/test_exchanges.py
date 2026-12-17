@@ -581,7 +581,11 @@ def test_parse_aux_message_defaults_to_parse_message():
         "stream": "btcusdt@markPrice@1s",
         "data": {"E": 1700000000000, "p": "65010.5", "r": "0.0001", "T": 1700001800000},
     }
-    assert bf.parse_aux_message(raw) == bf.parse_message(raw)
+    # each parse stamps its own receive time, which can differ by a millisecond
+    aux, main = bf.parse_aux_message(raw), bf.parse_message(raw)
+    for r in aux + main:
+        del r["timestamp_ms"]
+    assert aux and aux == main
 
 
 def test_binance_futures_snapshot_url_uses_fapi_host():
