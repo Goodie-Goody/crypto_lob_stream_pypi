@@ -726,12 +726,9 @@ class OKXSwapExchange(OKXExchange):
 
         if channel == "open-interest":
             # REST payload fields confirmed (instId, instType, oi, oiCcy,
-            # oiUsd, ts); the WS push is assumed to mirror them, per OKX's
-            # general consistency between REST and WS field naming, but
-            # this specific WS shape wasn't separately confirmed against
-            # a live push -- if oiUsd is ever absent in practice,
-            # open_interest_value below will just come through as None
-            # rather than raising.
+            # oiUsd, ts), and live pushes carry the same: open interest in USD
+            # has been recorded since August 2026. If oiUsd were ever absent,
+            # open_interest_value would be None rather than raising.
             data = raw.get("data", [])
             local_ts = int(time.time() * 1000)
             out = []

@@ -204,7 +204,7 @@ def reconstruct(
     snapshot_rows = snapshot_table.to_pylist()
     if not snapshot_rows:
         raise ValueError(f"Snapshot file {snapshot_files[-1]} is empty.")
-    snapshot_anchor_id = snapshot_rows[0]["last_update_id"]
+    snapshot_anchor_id, snapshot_ts = snapshot_rows[0]["last_update_id"], snapshot_rows[0]["timestamp_ms"]
     if max_depth is ...:
         sides = [r["side"] for r in snapshot_rows if r["last_update_id"] == snapshot_rows[-1]["last_update_id"]]
         max_depth = captured_depth(exchange, max(sides.count("bid"), sides.count("ask")))
@@ -212,14 +212,32 @@ def reconstruct(
     book = BookReconstructor(max_depth=max_depth, exchange=exchange)
     book.load_snapshot(snapshot_rows)
 
-    depth_files = sorted(depth_dir.glob("*.parquet"))
-    for f in depth_files:
-        table = pq.read_table(str(f))
-        rows = [
-            r for r in table.to_pylist() if r["last_update_id"] > snapshot_anchor_id
-        ]
-        rows.sort(key=lambda r: r["last_update_id"])
+    last_ts, started, clock_set_back = 0, False, False
+    for f in sorted(depth_dir.glob("*.parquet")):
+        rows = pq.read_table(str(f)).to_pylist()
+        if exchange == "coinbase":
+            # Its updates carry the exchange's time and its snapshot ours, so the ids can't
+            # be compared. Replay in the order received, which is the order of the rows,
+            # from the first one that either clock puts after the snapshot.
+            received = []
+            for r in rows:
+                ts = r["timestamp_ms"]
+                if not started and (ts >= snapshot_ts or (r.get("exchange_ts") or 0) > snapshot_ts):
+                    started, last_ts = True, snapshot_ts
+                clock_set_back = clock_set_back or ts < last_ts
+                last_ts = ts
+                if started:
+                    received.append(r)
+            rows = received
+        else:
+            rows = [r for r in rows if r["last_update_id"] > snapshot_anchor_id]
+            rows.sort(key=lambda r: r["last_update_id"])
         if rows:
             book.apply_diffs(rows)
 
+    if clock_set_back:
+        warnings.warn(
+            f"The recorder's clock was set back during this {exchange}/{asset} recording, and {exchange} "
+            f"sends no sequence ids, so it isn't certain which updates came after the snapshot. "
+            f"Some price levels may be wrong.", UserWarning, stacklevel=2)
     return book
