@@ -34,7 +34,7 @@ exactly as before):
   okx_swap         quantities converted from contracts to coins
   coinbase, kraken no update ids (theirs are only message times)
   kraken           a "quantity 0" row is added for every level pushed out of the
-                   25 recorded per side: Kraken does not announce those, and
+                   25 or 100 recorded per side: Kraken does not announce those, and
                    without it they would stay in the book as phantom orders
   trades           rows with no price or size dropped (Binance futures sends some
                    that are not trades), and trades resent after a reconnect
@@ -57,7 +57,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from .venues import (FEATURE_VENUES, KRAKEN_DEPTH, NO_IDS, PERPS, SPOT_PAPER, canonical_series,
+from .reconstruct import captured_depth
+from .venues import (FEATURE_VENUES, NO_IDS, PERPS, SPOT_PAPER, canonical_series,
                      contract_size, expand_series, native_symbol, raw_id, split_series)
 
 VENUES = {v: raw_id(v) for v in FEATURE_VENUES}
@@ -134,14 +135,15 @@ def _read_hour(paths: list[Path], h0: datetime, cols: list[str], hours: float = 
 
 
 class DepthTrimmer:
-    """Follows a book that the exchange cuts to ``depth`` levels per side without
-    saying which levels it dropped, and adds the missing "quantity 0" rows.
+    """Follows a Kraken book, which the exchange cuts to the subscribed depth without
+    saying which levels it dropped, and adds the missing "quantity 0" rows. The
+    depth (25 in older captures, 100 from 0.12.0) is told from each snapshot.
 
     Carries the book from one hour to the next. Until the first snapshot there
     is no book to cut, so updates before it are left out."""
 
-    def __init__(self, depth: int):
-        self.depth, self.book, self.anchored, self._snap = depth, {"bid": {}, "ask": {}}, False, None
+    def __init__(self):
+        self.depth, self.book, self.anchored, self._snap = None, {"bid": {}, "ask": {}}, False, None
 
     def apply(self, df):
         pl = _pl()
@@ -164,7 +166,9 @@ class DepthTrimmer:
             # a message lists its bids, then its asks
             last = i + 1 == n or ts[i + 1] != ts[i] or msg[i + 1] != msg[i] or snap[i + 1] != snap[i] \
                 or (side[i] == "ask" and side[i + 1] == "bid")
-            if last:
+            if last and snap[i]:
+                self.depth = captured_depth("kraken", max(map(len, self.book.values())))
+            elif last:
                 for s, lv in self.book.items():
                     if len(lv) > self.depth:
                         for p in sorted(lv, reverse=s == "bid")[self.depth:]:
@@ -380,7 +384,7 @@ def export_series(src: str | Path, dest: str | Path, series: str, start: date, e
 
     if venue == "kraken":
         # pick the book up from the last snapshot before the first day, if the capture has one
-        trim = DepthTrimmer(KRAKEN_DEPTH)
+        trim = DepthTrimmer()
         day0 = datetime(start.year, start.month, start.day, tzinfo=timezone.utc)
         h0 = _last_snapshot_before(idx["snapshots"], day0)
         while h0 is not None and h0 < day0:

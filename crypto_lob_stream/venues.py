@@ -10,12 +10,12 @@ How the exchanges differ:
   exchange         update ids            quantity    book depth
   binance          first/last            base        every level
   binance_futures  previous last/last    base        every level
-  bybit(_linear)   +1 per message        base        50 per side
+  bybit(_linear)   +1 per message        base        50 per side (linear: 200 from 0.12.0)
   okx              previous last/last    base        400 per side
   okx_swap         previous last/last    CONTRACTS   400 per side
   coinbase         none                  base        every level
-  kraken           none                  base        25 per side, and levels that
-                                                     fall out of the 25 are NOT announced
+  kraken           none                  base        25 per side (100 from 0.12.0); levels that
+                                                     fall out of that range are NOT announced
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ SPOT_PAPER = ("binance", "bybit", "okx")            # the MAIC study's venues: o
 PERPS = ("binance_futures", "bybit_linear", "okx_swap")
 NO_IDS = ("coinbase", "kraken")                     # no sequence ids: a lost message can't be seen in the data
 FEATURE_VENUES = SPOT_PAPER + PERPS + NO_IDS
-KRAKEN_DEPTH = 25                                   # depth the recorder subscribes to
 
 # OKX perpetuals: coins per contract (the instrument's ctVal). Checked against
 # the captured open interest (which OKX sends in contracts and in USD) on export.

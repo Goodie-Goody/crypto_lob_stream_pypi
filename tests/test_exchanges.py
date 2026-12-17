@@ -838,7 +838,7 @@ def test_bybit_linear_subscribe_includes_tickers_topic():
     byb = BybitLinearExchange()
     msgs = byb.subscribe_messages(["BTCUSDT"])
     assert "tickers.BTCUSDT" in msgs[0]["args"]
-    assert "orderbook.50.BTCUSDT" in msgs[0]["args"]
+    assert "orderbook.200.BTCUSDT" in msgs[0]["args"]
     assert "publicTrade.BTCUSDT" in msgs[0]["args"]
 
 
