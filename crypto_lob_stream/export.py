@@ -64,7 +64,7 @@ from .venues import (FEATURE_VENUES, NO_IDS, PERPS, SPOT_PAPER, canonical_series
 VENUES = {v: raw_id(v) for v in FEATURE_VENUES}
 FLUSH_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})(\d{2})(?:_dup\d+)?\.parquet$")
 DAY_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.parquet$")
-LOOKAHEAD = timedelta(minutes=20)  # a flush file named T holds rows received up to T
+LOOKAHEAD = timedelta(minutes=20)  # a flush file named T holds rows received up to T (+ under 1 s)
 
 DEPTH_COLS = ["timestamp_ms", "exchange_ts", "side", "price", "quantity", "first_update_id", "last_update_id"]
 SNAP_COLS = ["timestamp_ms", "side", "price", "quantity", "last_update_id"]
@@ -114,7 +114,9 @@ def _files_for_hour(index, h0: datetime) -> list[Path]:
 def _files_for(index, h0: datetime, hours: float) -> list[Path]:
     """Files that can hold rows received in [h0, h0 + hours)."""
     flush, daily = index
-    out = [p for t, p in flush if h0 < t <= h0 + timedelta(hours=hours) + LOOKAHEAD]
+    # "h0 <=": names are cut to the second, so a file saved at 14:00:00.7 is named
+    # 140000 and still holds rows received after 14:00:00.
+    out = [p for t, p in flush if h0 <= t <= h0 + timedelta(hours=hours) + LOOKAHEAD]
     d = h0.date()
     out += [daily[x] for x in (d - timedelta(days=1), d, d + timedelta(days=1)) if x in daily]
     return out

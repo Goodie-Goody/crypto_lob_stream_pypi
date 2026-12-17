@@ -12,8 +12,8 @@ authors:
   - family-names: Kalu
     given-names: Goodness Chibueze
     email: drkalugoodness@gmail.com
-version: 0.12.0
-date-released: 2026-12-16
+version: 0.12.1
+date-released: 2026-12-17
 license: MIT
 repository-code: "https://github.com/Goodie-Goody/crypto_lob_stream_pypi"
 url: "https://pypi.org/project/crypto-lob-stream/"
