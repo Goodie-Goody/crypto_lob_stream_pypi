@@ -8,6 +8,8 @@ import warnings
 
 import pyarrow.parquet as pq
 
+from .venues import NO_IDS
+
 DOCS_URL = "https://github.com/Goodie-Goody/crypto_lob_stream_pypi#lob-reconstruction"
 
 # Sensible default max_depth per exchange, matching what each exchange's
@@ -204,7 +206,7 @@ def reconstruct(
     snapshot_rows = snapshot_table.to_pylist()
     if not snapshot_rows:
         raise ValueError(f"Snapshot file {snapshot_files[-1]} is empty.")
-    snapshot_anchor_id = snapshot_rows[0]["last_update_id"]
+    snapshot_anchor_id, snapshot_ts = snapshot_rows[0]["last_update_id"], snapshot_rows[0]["timestamp_ms"]
     if max_depth is ...:
         sides = [r["side"] for r in snapshot_rows if r["last_update_id"] == snapshot_rows[-1]["last_update_id"]]
         max_depth = captured_depth(exchange, max(sides.count("bid"), sides.count("ask")))
@@ -215,10 +217,15 @@ def reconstruct(
     depth_files = sorted(depth_dir.glob("*.parquet"))
     for f in depth_files:
         table = pq.read_table(str(f))
-        rows = [
-            r for r in table.to_pylist() if r["last_update_id"] > snapshot_anchor_id
-        ]
-        rows.sort(key=lambda r: r["last_update_id"])
+        if exchange in NO_IDS:
+            # No sequence ids. Coinbase's snapshot carries our clock and its updates the
+            # exchange's, so comparing the two drops updates sent just before the snapshot
+            # arrived. The order of arrival is one clock: everything after it counts.
+            rows = [r for r in table.to_pylist() if r["timestamp_ms"] >= snapshot_ts]
+            rows.sort(key=lambda r: r["timestamp_ms"])
+        else:
+            rows = [r for r in table.to_pylist() if r["last_update_id"] > snapshot_anchor_id]
+            rows.sort(key=lambda r: r["last_update_id"])
         if rows:
             book.apply_diffs(rows)
 

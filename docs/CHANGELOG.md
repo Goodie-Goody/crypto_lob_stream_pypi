@@ -2,6 +2,10 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
 
+## 0.12.3
+
+- **Fixed: `reconstruct()` could leave out Coinbase updates that arrived just after the snapshot.** Coinbase has no sequence ids, and its snapshot was stamped with our clock but its updates with the exchange's, so updates sent in the moments before the snapshot arrived were dropped. Those levels stayed wrong until they next changed. Coinbase and Kraken books are now replayed in order of arrival. Recorded files were never affected, nor were features, which already used the order of arrival.
+
 ## 0.12.2
 
 - **Shorter outages.** After a dropped connection the recorder now reconnects at once (it used to wait 5 seconds every time); only repeated failures wait longer, 1, 2, 4 ... up to 60 seconds.

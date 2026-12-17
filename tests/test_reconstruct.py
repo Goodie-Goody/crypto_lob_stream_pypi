@@ -282,3 +282,21 @@ def test_reconstruct_raises_clearly_when_no_snapshot_exists(tmp_path):
     with pytest.raises(FileNotFoundError, match="No snapshot files found"):
         reconstruct(str(tmp_path), "binance", "BTCUSDT")
         
+
+
+@pytest.mark.parametrize("exchange,asset", [("coinbase", "BTC-USD"), ("kraken", "BTC/USD")])
+def test_feeds_without_ids_replay_in_order_of_arrival(tmp_path, exchange, asset):
+    """Update ids are the exchange's time, and Coinbase's snapshot carries ours: an update
+    received after the snapshot can have a lower id, and must still be applied."""
+    _write_snapshot(tmp_path, exchange, asset, "2026-06-01-000000", [
+        {"timestamp_ms": 1000, "exchange": exchange, "asset": asset,
+         "side": "bid", "price": p, "quantity": 1.0, "last_update_id": 1000} for p in (100.0, 99.0)])
+
+    def diff(received, sent, price, quantity):
+        return {"timestamp_ms": received, "exchange": exchange, "asset": asset, "side": "bid", "price": price,
+                "quantity": quantity, "first_update_id": sent, "last_update_id": sent}
+    _write_depth(tmp_path, exchange, asset, "2026-06-01-000500", [
+        diff(990, 940, 99.0, 7.0),      # before the snapshot: already in it
+        diff(1010, 960, 100.0, 0.0),    # sent before the snapshot reached us, received after it
+        diff(1020, 1005, 98.0, 2.0)])
+    assert reconstruct(str(tmp_path), exchange, asset).top()[0] == [(99.0, 1.0), (98.0, 2.0)]
