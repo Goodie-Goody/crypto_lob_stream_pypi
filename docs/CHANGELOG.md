@@ -4,7 +4,7 @@
 
 ## 0.12.3
 
-- **Fixed: `reconstruct()` could leave out Coinbase updates that arrived just after the snapshot.** Coinbase has no sequence ids, and its snapshot was stamped with our clock but its updates with the exchange's, so updates sent in the moments before the snapshot arrived were dropped. Those levels stayed wrong until they next changed. Coinbase books are now replayed in the order received, with a warning if the recorder's clock was set back while recording. Recorded files were never affected, nor were features, which already used the order of arrival.
+- **Fixed: `reconstruct()` could leave out Coinbase updates that arrived just after the snapshot.** Coinbase has no sequence ids, and its snapshot was stamped with our clock but its updates with the exchange's, so updates sent in the moments before the snapshot arrived were dropped. Those levels stayed wrong until they next changed. Coinbase books are now replayed in the order received, with a warning if a row has an earlier receive time than the one before it, the sign that the recorder's clock was set back. A correction smaller than the gap between two rows leaves no such sign. Recorded files were not affected. Nor were features: they are built in order of receive time, which is the order of arrival unless the clock was set back.
 
 ## 0.12.2
 
