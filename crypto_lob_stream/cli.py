@@ -120,6 +120,9 @@ def run_manifest(root: str, out: str = None):
 def main():
     _check_path_warning()
     parser = argparse.ArgumentParser(
+        # Before Python 3.12 a shortened option here ("--out" for "--output") is
+        # looked for even after a subcommand, so "features --out X" was refused.
+        allow_abbrev=False,
         prog="crypto-lob-stream",
         description="Stream Level 2 order book and trade data from major crypto exchanges to local disk or GCS.",
     )
@@ -158,7 +161,10 @@ def main():
     export_parser.add_argument("--src", required=True, help="capture folder (holds depth/, snapshots/, trades/)")
     export_parser.add_argument("--dest", required=True, help="output folder; files go under DEST/raw/")
     export_parser.add_argument("--series", nargs="+", required=True,
-                               help="e.g. binance.BTCUSDT bybit.ETHUSDT okx.SOLUSDT (spot only)")
+                               help="e.g. binance.BTCUSDT okx_swap.ETHUSDT kraken.BTCUSD; or an exchange name, "
+                                  "or 'all', for every series found in --src")
+    export_parser.add_argument("--contract-size", action="append", default=[], metavar="okx_swap.SYMBOL=SIZE",
+                               help="coins per OKX contract, for coins the package does not know")
     export_parser.add_argument("--start", required=True, help="first day, YYYY-MM-DD (UTC)")
     export_parser.add_argument("--end", required=True, help="last day, YYYY-MM-DD (UTC)")
     export_parser.add_argument("--workers", type=int, default=4)
@@ -172,12 +178,17 @@ def main():
     feat_parser.add_argument("--raw-root", help="already-exported folder (holds raw/)")
     feat_parser.add_argument("--out", required=True, help="output folder: OUT/features, OUT/events, OUT/labels")
     feat_parser.add_argument("--series", nargs="+", required=True,
-                             help="e.g. binance.BTCUSDT bybit.ETHUSDT okx.SOLUSDT (spot only)")
+                             help="e.g. binance.BTCUSDT okx_swap.ETHUSDT kraken.BTCUSD; or an exchange name, "
+                                  "or 'all', for every series found in --src")
+    feat_parser.add_argument("--contract-size", action="append", default=[], metavar="okx_swap.SYMBOL=SIZE",
+                               help="coins per OKX contract, for coins the package does not know")
     feat_parser.add_argument("--start", required=True, help="first day, YYYY-MM-DD (UTC)")
     feat_parser.add_argument("--end", required=True, help="last day, YYYY-MM-DD (UTC)")
     feat_parser.add_argument("--workers", type=int, default=1, help="series built in parallel")
     feat_parser.add_argument("--events", action="store_true",
                              help="also find stress events (needs 3+ days; 7+ to match the paper)")
+    feat_parser.add_argument("--no-extra", action="store_true",
+                             help="only the MAIC study's columns (and funding etc. for perpetuals)")
     feat_parser.add_argument("--overwrite", action="store_true", help="rebuild months already built")
 
     # -- stream subcommand (default behaviour)
@@ -209,7 +220,7 @@ def main():
         from datetime import date
         from .export import run_export
         run_export(args.src, args.dest, args.series, date.fromisoformat(args.start),
-                   date.fromisoformat(args.end), args.workers)
+                   date.fromisoformat(args.end), args.workers, _contract_sizes(args.contract_size))
         return
 
     if args.command == "features":
@@ -220,20 +231,38 @@ def main():
     _run_stream(args)
 
 
+def _contract_sizes(items):
+    from .venues import canonical_series
+    out = {}
+    for item in items:
+        name, _, size = item.partition("=")
+        try:
+            out[canonical_series(name)] = float(size)
+        except ValueError:
+            sys.exit(f"--contract-size {item!r}: expected okx_swap.SYMBOL=SIZE, e.g. okx_swap.BTCUSDT=0.01")
+    return out
+
+
 def run_features(args):
     from datetime import date
     if not args.src and not args.raw_root:
         sys.exit("give --src (a capture folder) or --raw-root (an exported folder)")
     start, end = date.fromisoformat(args.start), date.fromisoformat(args.end)
     raw_root = args.raw_root or args.out
+    from .venues import expand_series
+    try:
+        args.series = expand_series(args.series, args.src)
+    except ValueError as e:
+        sys.exit(str(e))
     if args.src:
         from .export import run_export
         from datetime import timedelta
         # one extra day in front: rolling windows and the book warm up on it
-        run_export(args.src, args.out, args.series, start - timedelta(days=1), end, max(args.workers, 1))
+        run_export(args.src, args.out, args.series, start - timedelta(days=1), end, max(args.workers, 1),
+                   _contract_sizes(args.contract_size))
     from .features import build_features, read_features, stress_events
     res = build_features(raw_root, args.out, args.series, start, end, workers=args.workers,
-                         overwrite=args.overwrite)
+                         overwrite=args.overwrite, extra=not args.no_extra)
     if any(r["status"] == "error" for r in res):
         sys.exit("some months failed; see the lines above")
     if args.events:
