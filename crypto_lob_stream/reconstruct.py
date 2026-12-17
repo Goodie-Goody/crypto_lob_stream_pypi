@@ -14,8 +14,8 @@ DOCS_URL = "https://github.com/Goodie-Goody/crypto_lob_stream_pypi#lob-reconstru
 # subscription actually delivers (see README "Known limitations" for the
 # reasoning). These fall into two genuinely different categories:
 #
-#   - Exchange-enforced hard ceilings: kraken (25) and bybit/bybit_linear
-#     (50) are subscription parameters -- the exchange will never send a
+#   - Exchange-enforced hard ceilings: kraken (100), bybit (50) and
+#     bybit_linear (200) are subscription parameters -- the exchange will never send a
 #     level beyond that number, full stop.
 #   - OKX/OKX swap's "books" channel is also a fixed, exchange-defined
 #     ceiling (400), confirmed via OKX's own docs -- but it's not
@@ -32,15 +32,29 @@ DOCS_URL = "https://github.com/Goodie-Goody/crypto_lob_stream_pypi#lob-reconstru
 # None means "no known ceiling, don't prune by default" -- currently only
 # true for coinbase, where no fixed maximum is documented anywhere.
 DEFAULT_MAX_DEPTH: Dict[str, Optional[int]] = {
-    "kraken": 25,
+    "kraken": 100,        # 25 up to package version 0.11.0 (see captured_depth)
     "bybit": 50,
-    "bybit_linear": 50,
+    "bybit_linear": 200,  # 50 up to 0.11.0
     "binance": 1000,
     "binance_futures": 1000,
     "okx": 400,
     "okx_swap": 400,
     "coinbase": None,
 }
+
+# Every depth this package has ever subscribed to, where it changed.
+SUBSCRIBED_DEPTHS: Dict[str, Tuple[int, ...]] = {"kraken": (25, 100), "bybit_linear": (50, 200)}
+
+
+def captured_depth(exchange: str, snapshot_levels: int) -> Optional[int]:
+    """Levels per side a capture was recorded with, told from the size of its
+    snapshot's larger side: the smallest subscription that could hold it. Needed
+    because older files were recorded shallower: cutting a 25-level Kraken book
+    at 100 would keep levels that Kraken had long dropped without saying so."""
+    options = SUBSCRIBED_DEPTHS.get(exchange)
+    if options is None:
+        return DEFAULT_MAX_DEPTH.get(exchange)
+    return next((d for d in options if snapshot_levels <= d), options[-1])
 
 
 def _format_depth_table() -> str:
@@ -159,11 +173,11 @@ def reconstruct(
     exchange, asset : which captured stream to reconstruct, e.g.
         "binance", "BTCUSDT".
     max_depth : number of price levels to retain per side after each
-        update. Defaults to DEFAULT_MAX_DEPTH for the given exchange.
+        update. Defaults to the depth this capture was recorded with.
         Pass None explicitly to disable pruning -- not recommended; see
         the module docstring for why. Requesting a depth deeper than what
-        was actually subscribed to (e.g. >25 for kraken, >50 for
-        bybit/bybit_linear) can't recover data that was never captured;
+        was actually subscribed to (e.g. >100 for kraken, >50 for
+        bybit) can't recover data that was never captured;
         it just returns whatever depth was actually available.
 
     Raises
@@ -172,9 +186,6 @@ def reconstruct(
     (LOBStreamer writes one on every connect, so this should only happen
     if it was never run, or output_dir/exchange/asset is wrong).
     """
-    if max_depth is ...:
-        max_depth = DEFAULT_MAX_DEPTH.get(exchange)
-
     base = Path(output_dir)
     snapshot_dir = base / "snapshots" / exchange / asset
     depth_dir = base / "depth" / exchange / asset
@@ -194,6 +205,9 @@ def reconstruct(
     if not snapshot_rows:
         raise ValueError(f"Snapshot file {snapshot_files[-1]} is empty.")
     snapshot_anchor_id = snapshot_rows[0]["last_update_id"]
+    if max_depth is ...:
+        sides = [r["side"] for r in snapshot_rows if r["last_update_id"] == snapshot_rows[-1]["last_update_id"]]
+        max_depth = captured_depth(exchange, max(sides.count("bid"), sides.count("ask")))
 
     book = BookReconstructor(max_depth=max_depth, exchange=exchange)
     book.load_snapshot(snapshot_rows)

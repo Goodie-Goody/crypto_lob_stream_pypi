@@ -423,8 +423,9 @@ How exposed each exchange is depends on how narrow its tracked window is — nar
 
 | Exchange | What's actually captured | Is the ceiling exchange-enforced? |
 |---|---|---|
-| Kraken | `depth: 25` | Yes — a subscription parameter; the exchange will never send level 26 |
-| Bybit / Bybit linear | `orderbook.50` | Yes — same idea, baked into the subscribed topic name |
+| Kraken | `depth: 100` (25 up to 0.11.0) | Yes — a subscription parameter; the exchange will never send level 101 |
+| Bybit | `orderbook.50` | Yes — same idea, baked into the subscribed topic name |
+| Bybit linear | `orderbook.200` (`orderbook.50` up to 0.11.0) | Yes — same |
 | OKX / OKX swap | `books` channel | Yes — confirmed via OKX's own docs: the channel itself is a fixed 400 levels, not something we requested |
 | Binance / Binance Futures | REST snapshot requested at 1000 | **No** — 1000 is a depth *we* chose for the snapshot call; the live diff stream itself isn't capped, so without pruning the book can genuinely drift past 1000 over time |
 | Coinbase | `level2_batch`, full book | No known ceiling documented anywhere — there's no number to enforce |
@@ -617,12 +618,12 @@ The same code computes the same columns everywhere, so a column means the same t
 |---|---|
 | `okx_swap` | Quantities are sent in contracts and converted to coins. The contract size is checked against OKX's own open interest (sent in contracts and in USD), and a mismatch is an error. For a coin the package doesn't know, the size is measured from open interest, or given with `--contract-size okx_swap.SYMBOL=SIZE` |
 | `binance_futures` | Messages are chained by previous id, allowing for the normal overlap after a REST snapshot. Rows in the trade stream with zero price and size, which are not trades, are dropped |
-| `kraken` | Levels pushed out of the recorded 25 per side are removed from the book (Kraken doesn't announce them) |
+| `kraken` | Levels pushed out of the recorded depth are removed from the book (Kraken doesn't announce them) |
 | `coinbase`, `kraken` | There are no sequence ids, so a disconnect can't be seen in the updates. It is recognised from the silence before a fresh snapshot (3+ s), or any silence of a minute or more |
 
 Every series also has `qc_book_outage_s`, the seconds of the minute lost to such an outage. Outside the three study venues those seconds give no book numbers; the study's own columns keep MAIC's rules. Trade columns are not blanked for outages shorter than an hour, so check it before reading a zero-trade minute as calm.
 
-**Some books are shallow.** A depth band is left empty when the recorded levels don't reach it (see `qc_book_depth_2bps_coverage`). On 13 Dec 2026, BTC depth within 2 bps could be measured in 74% of seconds on Kraken (25 levels) and in under 1% on Bybit perpetuals (50 levels, one price tick apart), and in all of them on Binance, OKX and Coinbase. Stress events use 2-bp depth, so they are not usable for `bybit_linear.BTCUSDT`. The columns built from the best 1, 5 and 10 levels work everywhere.
+**Some books are shallow.** A depth band is left empty when the recorded levels don't reach it (see `qc_book_depth_2bps_coverage`). On 13 Dec 2026, BTC depth within 2 bps could be measured in 74% of seconds on Kraken (25 levels) and in under 1% on Bybit perpetuals (50 levels, one price tick apart), and in all of them on Binance, OKX and Coinbase. Stress events use 2-bp depth, so they are not usable for `bybit_linear.BTCUSDT`. From 0.12.0 the recorder takes 100 levels on Kraken and 200 on Bybit perpetuals, which should reach 2 bps; older captures stay shallow, and the package tells which is which from each snapshot. The columns built from the best 1, 5 and 10 levels work everywhere.
 
 **Perpetuals** also get, per minute:
 
@@ -646,7 +647,7 @@ After MAIC's columns, every exchange gets these. `{w}` is 60, 300 and 900; "quot
 | `bid_added_quote`, `bid_removed_quote`, `ask_added_quote`, `ask_removed_quote` | size added to and removed from the best 10 levels. Removed means cancelled **or** traded; the feeds don't say which |
 | `imb_l{1,5,10}_{mean,last}`, `microprice_dev_bps_{mean,last}` | bid/ask size imbalance, and the size-weighted price against the mid |
 | `{bid,ask}_depth_{2,5,10}bps_{mean,min}` | each side of `book_depth_*` |
-| `slip_{buy,sell}_{10,100,500}k_bps_{mean,max}` | cost against the mid of a market order of 10k, 100k or 500k. Empty when the recorded book wasn't deep enough (`qc_slip_{n}k_coverage`), which is common for 500k on Kraken (25 levels) and Bybit (50) |
+| `slip_{buy,sell}_{10,100,500}k_bps_{mean,max}` | cost against the mid of a market order of 10k, 100k or 500k. Empty when the recorded book wasn't deep enough (`qc_slip_{n}k_coverage`), which is common for 500k on Bybit spot (50 levels) and on captures from before 0.12.0 of Kraken (25) and Bybit perpetuals (50) |
 | `eff_spread_bps`, `eff_spread_bps_{w}s` | what traders paid: twice the distance of each trade from the mid just before it, weighted by value |
 | `mid_open`, `mid_high`, `mid_low`, `mid_ret_{w}s` | mid price within the minute, and its log change |
 | `jump_share_{300,900}s` | share of price variance that came in jumps (bipower variation on 10-second returns) |
@@ -672,6 +673,8 @@ Sums over a minute are empty when the book was valid for under 90% of it.
 
 ## What changed in 0.12.0
 
+- **Fixed: Bybit linear funding.** Bybit sends only the ticker fields that changed, but a funding row was written only when the mark price, rate and next funding time came in one message, which left about six rows a day. The last known values are now kept, giving a row at every change of rate and up to one a second as the mark price moves. Funding captured with earlier versions stays sparse.
+- **Deeper books.** Bybit linear: 200 levels per side, sent every 100 ms (was 50 every 20 ms). Kraken: 100 levels (was 25). Both were too shallow to measure BTC depth within 2 bps reliably.
 - **Features for every exchange and any coin**: Coinbase, Kraken and the Binance, Bybit and OKX perpetuals join spot Binance, Bybit and OKX. `--series` also accepts an exchange name or `all`.
 - **Funding, open-interest and liquidation columns** for perpetuals.
 - **`export`** covers the same exchanges.

@@ -136,9 +136,9 @@ def test_pruned_replay_matches_naive_replay_within_the_window():
 def test_default_max_depth_matches_known_subscribed_depths():
     # These mirror the exact depths subscribed in exchanges.py -- if one
     # of these ever changes there, it should change here too.
-    assert DEFAULT_MAX_DEPTH["kraken"] == 25
+    assert DEFAULT_MAX_DEPTH["kraken"] == 100
     assert DEFAULT_MAX_DEPTH["bybit"] == 50
-    assert DEFAULT_MAX_DEPTH["bybit_linear"] == 50
+    assert DEFAULT_MAX_DEPTH["bybit_linear"] == 200
     # okx/okx_swap's "books" channel has a real, fixed, exchange-defined
     # ceiling of 400 -- confirmed via OKX's own docs. This is NOT the
     # same situation as coinbase below; it's a known number, not an
@@ -249,7 +249,7 @@ def test_reconstruct_reads_real_files_and_applies_default_depth(tmp_path):
     ])
 
     book = reconstruct(str(tmp_path), "kraken", "BTC/USD")
-    assert book.max_depth == 25  # kraken's default applied automatically
+    assert book.max_depth == 25  # a small snapshot: recorded at 25 levels (up to 0.11.0)
     bids, asks = book.top()
     assert bids == [(99.5, 0.5)]  # 100.0 explicitly zeroed, 99.5 added
     assert asks == [(101.0, 1.0)]

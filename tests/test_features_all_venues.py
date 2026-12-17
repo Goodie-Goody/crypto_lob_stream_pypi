@@ -150,25 +150,25 @@ def test_short_silence_is_quiet_unless_a_snapshot_follows(tmp_path):
     assert find_outages(hour(), T0, T0 + 3_600_000) == [(T0 + 229_000, T0 + 3_600_000)]
 
 
-def _kraken_session(n=4000, seed=1):
-    """A market with a deep book, and what Kraken would send a 25-level subscriber."""
+def _kraken_session(levels, n=4000, seed=1):
+    """A market with a deep book, and what Kraken would send a subscriber to that many levels."""
     rng = random.Random(seed)
     full = {"bid": {}, "ask": {}}
     mid = 10_000
-    for i in range(1, 80):
+    for i in range(1, levels + 55):
         full["bid"][mid - i] = full["ask"][mid + i] = 1.0
 
     def view():
-        return {s: dict(sorted(full[s].items(), reverse=s == "bid")[:25]) for s in full}
+        return {s: dict(sorted(full[s].items(), reverse=s == "bid")[:levels]) for s in full}
     seen, msgs = view(), []
     first = {s: dict(v) for s, v in seen.items()}
     for _ in range(n):
         s = rng.choice(["bid", "ask"])
         bb, ba = max(full["bid"]), min(full["ask"])
-        if rng.random() < 0.45 and len(full[s]) > 40:
-            full[s].pop(rng.choice(sorted(full[s], reverse=s == "bid")[:30]))
+        if rng.random() < 0.45 and len(full[s]) > levels + 15:
+            full[s].pop(rng.choice(sorted(full[s], reverse=s == "bid")[:levels + 5]))
         else:
-            p = rng.randint(bb - 40, ba - 1) if s == "bid" else rng.randint(bb + 1, ba + 40)
+            p = rng.randint(bb - levels - 15, ba - 1) if s == "bid" else rng.randint(bb + 1, ba + levels + 15)
             full[s][p] = round(rng.uniform(0.1, 5), 3)
         now = view()
         out = {"bids": [], "asks": []}
@@ -177,7 +177,7 @@ def _kraken_session(n=4000, seed=1):
             for p, q in now[side].items():
                 if seen[side].get(p) != q:
                     out[key].append((p, q))
-            for p in seen[side]:                      # only removals still inside the 25 are announced
+            for p in seen[side]:                      # only removals still inside the range are announced
                 if p not in now[side] and (p > edge if side == "bid" else p < edge):
                     out[key].append((p, 0.0))
         seen = now
@@ -186,9 +186,11 @@ def _kraken_session(n=4000, seed=1):
     return first, msgs
 
 
-def test_kraken_levels_pushed_out_are_removed():
-    first, msgs = _kraken_session()
+@pytest.mark.parametrize("levels", [25, 100])      # captures up to 0.11.0, and from 0.12.0
+def test_kraken_levels_pushed_out_are_removed(levels):
+    first, msgs = _kraken_session(levels)
     kr = KrakenExchange()
+    kr._book_depth = levels
     kr.update_book_and_checksum({"symbol": "BTC/USD", "bids": [{"price": p, "qty": q} for p, q in first["bid"].items()],
                                  "asks": [{"price": p, "qty": q} for p, q in first["ask"].items()]}, True)
     snap = pl.DataFrame([{"timestamp_ms": T0, "side": s, "price": float(p), "quantity": q, "last_update_id": T0}
@@ -199,7 +201,7 @@ def test_kraken_levels_pushed_out_are_removed():
         rows += [{"timestamp_ms": t, "exchange_ts": t, "side": s, "price": float(p), "quantity": q,
                   "first_update_id": t, "last_update_id": t} for s, k in (("bid", "bids"), ("ask", "asks")) for p, q in m[k]]
     depth = pl.DataFrame(rows)
-    trim = DepthTrimmer(25)
+    trim = DepthTrimmer()
     half = T0 + 10 * (len(msgs) // 2)                 # two pieces: the book is carried over
     out = pl.concat([book_rows("kraken", depth.filter(pl.col("timestamp_ms") <= half), snap, trim=trim),
                      book_rows("kraken", depth.filter(pl.col("timestamp_ms") > half), pl.DataFrame(), trim=trim)])
@@ -223,7 +225,7 @@ def test_kraken_levels_pushed_out_are_removed():
 def test_kraken_updates_before_any_snapshot_are_left_out():
     d = pl.DataFrame({"timestamp_ms": [T0], "exchange_ts": [T0], "side": ["bid"], "price": [1.0], "quantity": [1.0],
                       "first_update_id": [T0], "last_update_id": [T0]})
-    assert book_rows("kraken", d, pl.DataFrame(), trim=DepthTrimmer(25)).height == 0
+    assert book_rows("kraken", d, pl.DataFrame(), trim=DepthTrimmer()).height == 0
 
 
 def test_kraken_book_is_picked_up_from_an_earlier_day(tmp_path):

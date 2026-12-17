@@ -824,7 +824,7 @@ class KrakenExchange(Exchange):
         # doesn't send explicit qty:0 removals for levels that fall out of
         # your subscribed depth (only for in-scope removals), so the local
         # mirror has to be truncated to the same depth itself.
-        self._book_depth = 25
+        self._book_depth = 100   # 25 up to 0.11.0
 
     def ws_url(self, assets: List[str]) -> str:
         return "wss://ws.kraken.com/v2"
@@ -1050,7 +1050,7 @@ class KrakenExchange(Exchange):
         # subscribed depth (not just the top 10 used for the checksum) are
         # NOT announced with an explicit qty:0 -- you're expected to
         # truncate locally. Without this, the mirror accumulates stale
-        # deep levels indefinitely. depth defaults to 25 in
+        # deep levels indefinitely. The depth is set in
         # subscribe_messages(); truncate to the same value here.
         for side_key in ("bid", "ask"):
             if len(state[side_key]) > self._book_depth:
@@ -1283,14 +1283,25 @@ class BybitLinearExchange(BybitExchange):
     subscription, no extra channel needed.
 
     The first tickers message per symbol is a full snapshot; subsequent
-    "delta" messages may omit fields that haven't changed since the last
-    push. A funding/open_interest record is only emitted when that
-    record's own required fields are all present on a given message, so
-    expect fewer records than a channel that always re-sends everything --
-    at least one of each per snapshot, typically more.
+    "delta" messages carry only the fields that changed. The last known value
+    of every field is therefore kept per symbol, and a record is built from
+    those. (Up to 0.11.0 a funding record needed all three of its fields in
+    one message, which in practice happened only on connecting: about six
+    rows a day.) A funding record is emitted when the rate or the next
+    funding time changes, and otherwise at most once a second while the mark
+    price moves, like Binance's markPrice@1s.
+
+    Book depth: 200 levels per side (100 ms updates). Up to 0.11.0 it was 50
+    (20 ms), which on BTC, with a 0.1 price step, can end about 1 bp from the mid.
     """
 
     name = "bybit_linear"
+    book_depth = 200
+    _TICKER_FIELDS = ("markPrice", "fundingRate", "nextFundingTime", "openInterest", "openInterestValue")
+
+    def __init__(self):
+        self._tickers = {}       # symbol -> last known value of each ticker field
+        self._funding_sent = {}  # symbol -> exchange time (ms) of the last funding record
 
     def ws_url(self, assets: List[str]) -> str:
         return "wss://stream.bybit.com/v5/public/linear"
@@ -1299,7 +1310,7 @@ class BybitLinearExchange(BybitExchange):
         args = []
         for a in assets:
             sym = self.normalize_symbol(a)
-            args.append(f"orderbook.50.{sym}")
+            args.append(f"orderbook.{self.book_depth}.{sym}")
             args.append(f"publicTrade.{sym}")
             args.append(f"tickers.{sym}")
             # Confirmed real channel (replacing the deprecated
@@ -1319,37 +1330,43 @@ class BybitLinearExchange(BybitExchange):
             exch_ts = int(raw["ts"]) if "ts" in raw else None
             out = []
 
-            funding_fields = {"markPrice", "fundingRate", "nextFundingTime"}
-            if funding_fields.issubset(data):
+            if raw.get("type") == "snapshot":
+                self._tickers[asset] = {}            # a reconnect: forget the old values
+            known = self._tickers.setdefault(asset, {})
+            fresh = {k: data[k] for k in self._TICKER_FIELDS if data.get(k) not in (None, "")}
+            known.update(fresh)
+
+            now = exch_ts if exch_ts is not None else local_ts
+            rate_changed = "fundingRate" in fresh or "nextFundingTime" in fresh
+            mark_due = "markPrice" in fresh and now - self._funding_sent.get(asset, 0) >= 1000
+            if (rate_changed or mark_due) and {"markPrice", "fundingRate", "nextFundingTime"} <= known.keys():
                 try:
                     out.append({
                         "type":            "funding",
                         "asset":           asset,
                         "timestamp_ms":    local_ts,
                         "exchange_ts":     exch_ts,
-                        "mark_price":      float(data["markPrice"]),
-                        "funding_rate":    float(data["fundingRate"]),
-                        "next_funding_ms": int(data["nextFundingTime"]),
+                        "mark_price":      float(known["markPrice"]),
+                        "funding_rate":    float(known["fundingRate"]),
+                        "next_funding_ms": int(known["nextFundingTime"]),
                     })
-                except (ValueError, TypeError, KeyError):
+                    self._funding_sent[asset] = now
+                except (ValueError, TypeError):
                     pass
 
-            # Confirmed via Bybit's own tickers payload (and a real
-            # sample capture): openInterest/openInterestValue arrive
-            # bundled into this same ticker message -- no separate
-            # channel needed, unlike OKX where these are split out.
-            oi_fields = {"openInterest", "openInterestValue"}
-            if oi_fields.issubset(data):
+            # open interest and its value arrive in this same message -- no
+            # separate channel needed, unlike OKX where these are split out
+            if "openInterest" in fresh and "openInterestValue" in known:
                 try:
                     out.append({
                         "type":                "open_interest",
                         "asset":               asset,
                         "timestamp_ms":        local_ts,
                         "exchange_ts":         exch_ts,
-                        "open_interest":       float(data["openInterest"]),
-                        "open_interest_value": float(data["openInterestValue"]),
+                        "open_interest":       float(known["openInterest"]),
+                        "open_interest_value": float(known["openInterestValue"]),
                     })
-                except (ValueError, TypeError, KeyError):
+                except (ValueError, TypeError):
                     pass
 
             return out
