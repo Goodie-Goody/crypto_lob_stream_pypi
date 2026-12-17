@@ -622,7 +622,7 @@ The same code computes the same columns everywhere, so a column means the same t
 
 Every series also has `qc_book_outage_s`, the seconds of the minute lost to such an outage. Outside the three study venues those seconds give no book numbers; the study's own columns keep MAIC's rules. Trade columns are not blanked for outages shorter than an hour, so check it before reading a zero-trade minute as calm.
 
-**Kraken's book is shallow.** A depth band is left empty when the 25 recorded levels don't reach it, so `book_depth_2bps_*` can be missing (see `qc_book_depth_2bps_coverage`), and stress events, which use 2-bp depth, with it. `EventConfig(measure="book_depth_1bps_min")` is an alternative.
+**Some books are shallow.** A depth band is left empty when the recorded levels don't reach it (see `qc_book_depth_2bps_coverage`). On 13 Dec 2026, BTC depth within 2 bps could be measured in 74% of seconds on Kraken (25 levels) and in under 1% on Bybit perpetuals (50 levels, one price tick apart), and in all of them on Binance, OKX and Coinbase. Stress events use 2-bp depth, so they are not usable for `bybit_linear.BTCUSDT`. The columns built from the best 1, 5 and 10 levels work everywhere.
 
 **Perpetuals** also get, per minute:
 
@@ -656,7 +656,11 @@ After MAIC's columns, every exchange gets these. `{w}` is 60, 300 and 900; "quot
 
 Exchanges send book updates in batches (Binance every 100 ms), so changes that cancel out within a batch can't be seen. Compare `added`, `removed` and `ofi_book_*` across exchanges with that in mind.
 
+The same batching affects `eff_spread_bps`. The mid "just before" a trade can be up to a batch old, so when the quoted spread is a single tick (BTC), most of this column is the price move since the last book update and it comes out far above `book_spread_bps_*` (0.25 against 0.002 bps on Binance BTC on 13 Dec 2026). Read it as how far trades ran from the last known mid, not as a fee-like cost.
+
 Sums over a minute are empty when the book was valid for under 90% of it.
+
+**Checked on real data:** BTC on all eight feeds, 13 Dec 2026. Books were valid and never crossed, the median mid was within 0.011 bps of the last trade, minute returns correlated 0.98 to 0.99 with Binance spot, and OKX's contract size matched its open interest.
 
 `tools/check_all_venues.py` builds every series in a real capture and reports whether each book, price and open-interest figure holds up.
 
