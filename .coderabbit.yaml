@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+language: en-GB
+reviews:
+  profile: chill
+  auto_review:
+    enabled: true
+  path_filters:
+    - "!tests/data/**"
+  path_instructions:
+    - path: "crypto_lob_stream/features/_maic/**"
+      instructions: >-
+        Copied unchanged from a research study so that results can be reproduced. Do not suggest edits here.
+        If a pull request changes a file in this folder, flag it as a blocking problem.
+    - path: "crypto_lob_stream/**"
+      instructions: >-
+        Runs for months recording live market data. Look hardest for anything that could lose, repeat or reorder
+        data without saying so: overwritten files, swallowed errors, off-by-one time edges, update ids, time zones,
+        and receive time (timestamp_ms) mixed up with exchange time (exchange_ts). Must work on Python 3.10.
+    - path: "crypto_lob_stream/features/**"
+      instructions: >-
+        A row stamped t may only use data from before t. Flag any use of later data. Unknown must be null, never zero.
+    - path: "tests/**"
+      instructions: >-
+        Check that each test would fail if the thing it tests were broken.

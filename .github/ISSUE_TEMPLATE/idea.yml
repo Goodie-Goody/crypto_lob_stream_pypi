@@ -1,0 +1,9 @@
+name: Idea or question
+description: A new exchange, a new feature, or something unclear
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What would you like, and what would you use it for?
+    validations:
+      required: true

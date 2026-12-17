@@ -1,0 +1,51 @@
+# What changed in each version
+
+[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+
+## 0.12.2
+
+- **Shorter outages.** After a dropped connection the recorder now reconnects at once (it used to wait 5 seconds every time); only repeated failures wait longer, 1, 2, 4 ... up to 60 seconds.
+- **Dead connections are noticed in seconds.** After 10 seconds without a message the exchange is pinged; no answer within 5 seconds means the connection is dead, and it is replaced. This could take over 3 minutes before. A quiet market answers the ping and is left alone. See `silence_timeout` and `max_silence`.
+
+## 0.12.1
+
+- **Fixed: `export` and `features` could skip up to a second of data at the top of an hour** when reading the recorder's own files. File names are cut to the second, and a file named exactly on the hour was left out of the hour it ends in. The missing updates were noticed, so the book was marked not valid for the next 10 minutes: features built from such files are correct but have more empty minutes than they should. Captured data is not affected, nor are features built from daily files (such as the Hugging Face dataset's).
+
+## 0.12.0
+
+- **Fixed: Bybit linear funding.** Bybit sends only the ticker fields that changed, but a funding row was written only when the mark price, rate and next funding time came in one message, which left about six rows a day. The last known values are now kept, giving a row at every change of rate and up to one a second as the mark price moves. Funding captured with earlier versions stays sparse.
+- **Deeper books.** Bybit linear: 200 levels per side, sent every 100 ms (was 50 every 20 ms). Kraken: 100 levels (was 25). Both were too shallow to measure BTC depth within 2 bps reliably.
+- **Features for every exchange and any coin**: Coinbase, Kraken and the Binance, Bybit and OKX perpetuals join spot Binance, Bybit and OKX. `--series` also accepts an exchange name or `all`.
+- **Funding, open-interest and liquidation columns** for perpetuals.
+- **`export`** covers the same exchanges.
+- **Fixed:** `features --out` and `manifest --out` were refused on Python 3.10 and 3.11. Options of the main command can no longer be shortened (write `--output-dir` in full).
+- **Order-book OFI, depth per side, trading cost, effective spread and more** on every exchange (see [Features](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FEATURES.md)). MAIC's own columns are unchanged and still come first.
+
+## 0.11.0
+
+- **Features and stress events** (`[features]`): `crypto-lob-stream features` and `crypto_lob_stream.features`, the MAIC study's pipeline, tested equal to MAIC's own output (see above).
+- **`export` command**: captures to MAIC's hourly raw layout.
+- **Bybit subscriptions in batches of 10 topics.** Bybit spot ignores a subscribe request with more than 10 topics, so more than five coins on one connection got no data. Requests are now split, so any number of coins can share a connection.
+- **OKX fill counts.** New nullable `fill_count` column in `trades`, so trade counts on OKX can be made exact.
+- **uvloop** (opt-in, `[fast]`): used automatically when installed.
+
+Older files without `fill_count` still merge (`compact()` fills it with null).
+
+## 0.10.0
+
+- **Native `bookTicker`** (opt-in) for Binance and Binance Futures.
+- **Full liquidation fields** for Binance Futures: order type, time in force, status (`X`), average price (`ap`), last and cumulative filled quantity (`l`, `z`).
+- **Funding settlements**: the settled rate, time and mark, polled from Binance Futures' REST history.
+- **Connection log**: every WebSocket connect and disconnect, with the reason, in a `connections` table.
+- **Raw message capture** (opt-in): every message exactly as received, with receive time and order.
+- **Coverage manifests**: `crypto-lob-stream manifest DIR` writes per-file rows, sizes, SHA-256 checksums and time spans, plus a per-day summary.
+
+New tables are additive and the new liquidation columns are nullable, so existing readers and older files keep working (`compact()` fills missing columns with null).
+
+## 0.9.3
+
+- **Mid-connection snapshots are kept.** Bybit and OKX can push a fresh snapshot on an open connection, meaning "reset your book". Earlier versions stored only the first snapshot per connection and dropped later ones, so later deltas could be replayed onto a stale book. They are now stored in `snapshots/` and re-anchor gap detection.
+- **Counter resets are recorded.** An update id that goes backwards with no new snapshot is written to `gaps/` with a negative `gap_size`, instead of passing silently.
+- **Exact chaining for OKX and Binance Futures.** These exchanges link messages by "previous id equals last id" (`prevSeqId`/`seqId`, `pu`/`u`), not "+1"; a gap of exactly one message is now caught.
+- **Stable Bybit trade ids.** UUID trade ids were hashed with Python's per-process-salted `hash()`, so the same trade got a different id after every restart; they now use a stable hash. Contributed by Uchenna Ejike.
+- **Writes off the event loop.** Periodic Parquet/GCS writes now run in a worker thread, so a slow write no longer pauses the WebSocket readers.
