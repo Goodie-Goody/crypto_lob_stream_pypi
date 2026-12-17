@@ -222,11 +222,12 @@ def reconstruct(
             # No sequence ids. Coinbase's snapshot carries our clock and its updates the
             # exchange's, so comparing the two drops updates sent just before the snapshot
             # arrived. Use the order of arrival, which is the order of the rows: start at
-            # the first one received at or after the snapshot and keep all that follow,
-            # unsorted, because our own clock can be set back while recording.
+            # the first one that either clock puts after the snapshot and keep all that
+            # follow, unsorted, because our own clock can be set back while recording.
             rows = table.to_pylist()
             if not started:
-                start = next((i for i, r in enumerate(rows) if r["timestamp_ms"] >= snapshot_ts), len(rows))
+                start = next((i for i, r in enumerate(rows) if r["timestamp_ms"] >= snapshot_ts
+                              or (r.get("exchange_ts") or 0) > snapshot_anchor_id), len(rows))
                 rows, started = rows[start:], start < len(rows)
             clock_set_back = clock_set_back or any(r["timestamp_ms"] < snapshot_ts for r in rows)
         else:
