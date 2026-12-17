@@ -224,171 +224,21 @@ All files are Snappy-compressed Parquet, flushed every 5 minutes by default (con
 
 ---
 
-## Schemas
+## Output tables
 
-Every table's `timestamp_ms` is local receive time; several also carry a separate, nullable `exchange_ts` — see "Timestamps" below for the distinction and why it matters.
+Each table is its own folder of Parquet files. **[Every column explained](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/SCHEMAS.md)**
 
-### trades
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) — see "Timestamps" below |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see "Timestamps" below |
-| exchange | string | e.g. `binance` |
-| asset | string | Native symbol, e.g. BTCUSDT |
-| trade_id | int64 | Exchange trade ID (UUID-based IDs are hashed to a stable int) |
-| price | float64 | |
-| quantity | float64 | |
-| buyer_maker | bool | True if the buyer was the maker |
-| fill_count | int32 (nullable) | Fills the row stands for. OKX's `trades` channel merges the fills of one taker order at one price into one message; this is its `count`. Null on exchanges that send each fill (from 0.11.0) |
-
-### depth (diff events)
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) — see "Timestamps" below |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see "Timestamps" below |
-| exchange | string | |
-| asset | string | |
-| side | string | bid or ask |
-| price | float64 | |
-| quantity | float64 | 0.0 means the level was removed |
-| first_update_id | int64 | Sequence start (exchange-specific; falls back to timestamp where no sequence id exists) |
-| last_update_id | int64 | Sequence number for replay ordering |
-
-### snapshots
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Snapshot time (Unix ms) |
-| exchange | string | |
-| asset | string | |
-| side | string | bid or ask |
-| price | float64 | |
-| quantity | float64 | |
-| last_update_id | int64 | Snapshot anchor for diff replay |
-
-A snapshot is captured at the start of every connection (and after reconnects), and again automatically whenever a gap is detected and `resync_on_gap=True`. Binance fetches it via REST; the other exchanges deliver it over the WebSocket.
-
-### gaps
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | When the gap was detected (Unix ms) |
-| exchange | string | |
-| asset | string | |
-| expected_update_id | int64 | What the next message's first_update_id should have been |
-| received_update_id | int64 | What it actually was |
-| gap_size | int64 | Number of missed update ids |
-
-### checksums
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | When the mismatch was detected (Unix ms) |
-| exchange | string | Currently only `kraken` |
-| asset | string | |
-| expected | int64 | CRC32 computed from the live book mirror |
-| received | int64 | Checksum the exchange sent |
-
-Matches are not written (that would be a row per update); only mismatches are persisted, since they're the actionable signal.
-
-### funding (futures/perps only)
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) — see "Timestamps" below |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see "Timestamps" below |
-| exchange | string | |
-| asset | string | |
-| mark_price | float64 | `None` for `okx_swap` — see "Known limitations" below |
-| funding_rate | float64 | |
-| next_funding_ms | int64 | Next funding settlement time (Unix ms) |
-
-### liquidations (futures/perps only)
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) — see "Timestamps" below |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see "Timestamps" below |
-| exchange | string | |
-| asset | string | |
-| side | string | Side of the liquidated position |
-| price | float64 | |
-| quantity | float64 | |
-| order_type | string (nullable) | e.g. `LIMIT` (from 0.10.0; `binance_futures` only) |
-| time_in_force | string (nullable) | e.g. `IOC` (from 0.10.0; `binance_futures` only) |
-| order_status | string (nullable) | Binance `X`, e.g. `FILLED` (from 0.10.0; `binance_futures` only) |
-| avg_price | float64 (nullable) | Binance `ap`, average fill price (from 0.10.0) |
-| last_filled_qty | float64 (nullable) | Binance `l` (from 0.10.0) |
-| filled_qty_cum | float64 (nullable) | Binance `z`, cumulative filled quantity (from 0.10.0) |
-
-Every row is a forced position closure — the most direct real-time signal of leveraged positions getting stretched, the actual stress event rather than just a precursor to one.
-
-### open_interest (futures/perps only)
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Local receive/poll time (Unix ms) — see "Timestamps" below |
-| exchange_ts | int64 (nullable) | The exchange's own event time, where provided — see "Timestamps" below |
-| exchange | string | |
-| asset | string | |
-| open_interest | float64 | Total outstanding contracts/base currency |
-| open_interest_value | float64 | In quote currency (e.g. USD), where the exchange provides it. `None` for `binance_futures` — see "Known limitations" |
-
-Liquidations are the fire; open interest is the fuel — the two are meant to be read together for stress research, not separately.
-
-### funding_settlements (binance_futures only, from 0.10.0)
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Local poll time (Unix ms) |
-| exchange_ts | int64 | Settlement (funding) time |
-| exchange | string | |
-| asset | string | |
-| funding_rate | float64 | The rate actually settled |
-| mark_price | float64 (nullable) | Mark price at settlement, where provided |
-
-Polled from Binance Futures' REST funding history (default hourly, `funding_history_poll_interval`) and deduplicated on settlement time. Distinct from `funding`, which records the per-second *predicted* rate.
-
-### connections (from 0.10.0)
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | When the event happened (Unix ms) |
-| exchange | string | |
-| asset | string | Always `ALL`: one connection serves all of an exchange's assets |
-| feed | string | `main`, or `aux` for a second connection (e.g. Binance Futures' markPrice/forceOrder) |
-| event | string | `connect` or `disconnect` |
-| detail | string | The URL on connect; the reason on disconnect (an error, `closed`, or `stopped`) |
-
-Coverage and downtime, recorded in the data itself: the interval between a `disconnect` and the next `connect` is time when nothing was captured.
-
-### book_ticker (opt-in, from 0.10.0)
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) |
-| exchange_ts | int64 (nullable) | Event time — futures only; spot bookTicker carries none |
-| exchange | string | `binance` or `binance_futures` |
-| asset | string | |
-| update_id | int64 | Binance `u` |
-| bid_price, bid_qty, ask_price, ask_qty | float64 | Native best bid/offer and visible sizes |
-
-Enable with `book_ticker=True` / `--book-ticker`. It fires on every top-of-book change, so it is high volume. Top of book can also be reconstructed from `depth/`; this table is the exchange's own view of it.
-
-### raw (opt-in, from 0.10.0)
-
-| Field | Type | Notes |
-|---|---|---|
-| timestamp_ms | int64 | Local receive time (Unix ms) |
-| seq | int64 | Receive order within the process |
-| exchange | string | |
-| asset | string | Always `ALL` |
-| feed | string | `main` or `aux` |
-| payload | string | The WebSocket message exactly as received |
-
-Enable with `keep_raw=True` / `--keep-raw`. Every other table is a parsed view; this one lets you re-parse later with fields the package doesn't extract. Storage-heavy — size the disk accordingly.
+| Table | One row is |
+|---|---|
+| `trades` | a trade |
+| `depth` | a changed price level in the order book |
+| `snapshots` | a price level of a full order book |
+| `gaps` | a break in the message sequence |
+| `connections` | a connect or disconnect |
+| `funding`, `funding_settlements` | a predicted funding rate; a settled one (Binance futures) |
+| `open_interest`, `liquidations` | an open-interest reading; a forced liquidation (futures) |
+| `checksums` | a checksum mismatch (Kraken) |
+| `book_ticker`, `raw` | opt-in: best bid and offer (Binance); every message as received |
 
 ---
 
@@ -517,29 +367,7 @@ Config is saved to `~/.crypto_lob_stream/config.json`, so credentials apply auto
 
 ## LOBStreamer parameters
 
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| assets | list[str] | None | Symbols for the single-exchange form; normalised per exchange. Required unless `exchanges` is given. |
-| exchange | str | `"binance"` | Single-exchange form — see the exchange table above for valid values. |
-| exchanges | list[dict] | None | Multi-exchange form: `[{"exchange": ..., "assets": [...]}, ...]`. Overrides `assets`/`exchange` when given. |
-| output | str | `"local"` | `"local"` or `"gcs"` |
-| output_dir | str | `"./lob_data"` | Base directory for local output |
-| bucket | str | None | GCS bucket (required when output="gcs") |
-| flush_interval | int | `300` | Seconds between buffer flushes |
-| open_interest_poll_interval | int | `30` | Seconds between open-interest polls, for exchanges with no WebSocket push for it (currently only `binance_futures`; has no effect for `okx_swap`/`bybit_linear`, which get it via their existing WebSocket channels) |
-| on_trade | callable | None | Optional callback per trade record |
-| on_depth | callable | None | Optional callback per depth record |
-| on_gap | callable | None | Optional callback per detected gap |
-| on_checksum_fail | callable | None | Optional callback per checksum mismatch |
-| detect_gaps | bool | `True` | See "Data integrity" above |
-| resync_on_gap | bool | `True` | Auto-resnapshot on gap, where a REST endpoint is available |
-| verify_checksums | bool | `False` | See "Data integrity" above |
-| log_dir | str | `"./logs"` | Directory for rotating log files |
-| book_ticker | bool | `False` | Also capture the native bookTicker stream (Binance, Binance Futures) — see "Schemas" |
-| silence_timeout | float | `10` | Seconds without a message before the exchange is pinged; a connection that does not answer within 5 seconds is replaced. `0` = off |
-| max_silence | float | None | Reconnect after this many seconds without a message even if pings are answered. Only for connections that always carry a busy asset |
-| keep_raw | bool | `False` | Also store every message exactly as received — see "Schemas" |
-| funding_history_poll_interval | int | `3600` | Seconds between REST polls of settled funding (binance_futures) |
+Only `assets` and `exchange` are needed to start. **[Every parameter and its default](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/PARAMETERS.md)**
 
 ---
 
@@ -583,143 +411,15 @@ Time spans come from Parquet statistics, so building a manifest doesn't read the
 
 ## Features and stress events
 
-From 0.11.0 the package builds research-grade features from your captures: one row per minute per series, with order-book depth within 2, 5 and 10 bps, spread, imbalance, realised volatility, order-flow imbalance, trade counts and sizes over 1, 5 and 15 minutes, and quality columns (`qc_*`) saying how far each minute's book can be trusted. It also finds liquidity-stress events: minutes where 2-bp depth falls below its own past-week 1st percentile for at least 2 minutes.
+Turn captured data into one-minute features: depth, spread, order-flow imbalance, trading cost, volatility, price impact and, for perpetuals, funding, open interest and liquidations, with a quality flag for every minute. It works for every exchange and any coin, and can label liquidity-stress events. **[How to use it, and every column](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FEATURES.md)**
 
-```bash
-pip install "crypto-lob-stream[features]"
-crypto-lob-stream features --src ./data --out ./work \
-    --series binance.BTCUSDT bybit.ETHUSDT okx.SOLUSDT --start 2026-12-01 --end 2026-12-13 --events
-```
+Ready-made features from our own recordings are on Hugging Face: [Crypto LOB Features](https://huggingface.co/datasets/Goooddy/crypto-lob-stream-features).
 
-This writes `work/features/{series}/{YYYY-MM}.parquet`, and with `--events`, `work/events/{series}.parquet` and `work/labels/{series}.parquet`. In Python:
+---
 
-```python
-from datetime import date
-from crypto_lob_stream.export import run_export
-from crypto_lob_stream.features import build_features, read_features, stress_events
+## What changed
 
-run_export("./data", "./work", ["binance.BTCUSDT"], date(2026, 11, 30), date(2026, 12, 13))
-build_features("./work", "./work", ["binance.BTCUSDT"], date(2026, 12, 1), date(2026, 12, 13))
-feats = read_features("./work", "binance.BTCUSDT")
-labels, events = stress_events(feats)
-```
-
-Export one day before your first day: rolling windows and the book warm up on it (the CLI does this for you). Books are rebuilt month by month, each month starting from the book the previous one ended with, so a re-run skips finished months. Stress events need at least 3 days of history, and 7 to match the paper's past-week line.
-
-### Every exchange, any coin
-
-From 0.12.0 features work for all eight feeds: `binance`, `bybit`, `okx`, `coinbase`, `kraken`, `binance_futures`, `bybit_linear` and `okx_swap`. Write symbols without separators (`coinbase.BTCUSD`, `kraken.BTCUSD`, `okx_swap.BTCUSDT`), or give an exchange name, or `all`, to build every series found in `--src`:
-
-```bash
-crypto-lob-stream features --src ./data --out ./work --series all --start 2026-12-13 --end 2026-12-15
-```
-
-The same code computes the same columns everywhere, so a column means the same thing on each exchange. What differs is handled before it:
-
-| Exchange | What is handled |
-|---|---|
-| `okx_swap` | Quantities are sent in contracts and converted to coins. The contract size is checked against OKX's own open interest (sent in contracts and in USD), and a mismatch is an error. For a coin the package doesn't know, the size is measured from open interest, or given with `--contract-size okx_swap.SYMBOL=SIZE` |
-| `binance_futures` | Messages are chained by previous id, allowing for the normal overlap after a REST snapshot. Rows in the trade stream with zero price and size, which are not trades, are dropped |
-| `kraken` | Levels pushed out of the recorded depth are removed from the book (Kraken doesn't announce them) |
-| `coinbase`, `kraken` | There are no sequence ids, so a disconnect can't be seen in the updates. It is recognised from the silence before a fresh snapshot (3+ s), or any silence of a minute or more |
-
-Every series also has `qc_book_outage_s`, the seconds of the minute lost to such an outage. Outside the three study venues those seconds give no book numbers; the study's own columns keep MAIC's rules. Trade columns are not blanked for outages shorter than an hour, so check it before reading a zero-trade minute as calm.
-
-**Some books are shallow.** A depth band is left empty when the recorded levels don't reach it (see `qc_book_depth_2bps_coverage`). On 13 Dec 2026, BTC depth within 2 bps could be measured in 74% of seconds on Kraken (25 levels) and in under 1% on Bybit perpetuals (50 levels, one price tick apart), and in all of them on Binance, OKX and Coinbase. Stress events use 2-bp depth, so they are not usable for `bybit_linear.BTCUSDT`. From 0.12.0 the recorder takes 100 levels on Kraken and 200 on Bybit perpetuals, which should reach 2 bps; older captures stay shallow, and the package tells which is which from each snapshot. The columns built from the best 1, 5 and 10 levels work everywhere.
-
-**Perpetuals** also get, per minute:
-
-| Column | Meaning |
-|---|---|
-| `funding_rate`, `mark_price`, `mark_dev_bps` | latest predicted funding rate and mark price, and the mark's distance from the last trade (OKX sends no mark price) |
-| `oi_base`, `oi_quote`, `oi_chg_{w}s` | open interest in coins and in quote currency, and its log change over each window |
-| `liq_long_quote`, `liq_short_quote`, `liq_long_n`, `liq_short_n` | value and number of long and short **positions** liquidated. The exchanges' `side` fields mean different things; this is already resolved |
-| `liq_long_quote_{w}s`, `liq_short_quote_{w}s`, `liq_share_{w}s` | the same over each window, and liquidated value as a share of traded value |
-| `qc_funding_age_s`, `qc_oi_age_s`, `qc_liq_known` | age of the values used (empty after an hour), and whether the feed was alive, so that zero liquidations means none happened |
-
-Binance sends at most one liquidation per symbol per second, so its liquidation totals are a lower bound.
-
-### More columns (0.12.0)
-
-After MAIC's columns, every exchange gets these. `{w}` is 60, 300 and 900; "quote" is USDT or USD. `--no-extra` (or `extra=False`) leaves them out.
-
-| Columns | Meaning |
-|---|---|
-| `ofi_book_l1_quote`, `_l5_`, `_l10_`; `ofi_book_l{1,5,10}_{w}s` | **Order-book** order-flow imbalance ([Cont, Kukanov & Stoikov](https://arxiv.org/abs/1011.6402)) over the best 1, 5 and 10 levels: per minute, and per window divided by the average size of those levels |
-| `bid_added_quote`, `bid_removed_quote`, `ask_added_quote`, `ask_removed_quote` | size added to and removed from the best 10 levels. Removed means cancelled **or** traded; the feeds don't say which |
-| `imb_l{1,5,10}_{mean,last}`, `microprice_dev_bps_{mean,last}` | bid/ask size imbalance, and the size-weighted price against the mid |
-| `{bid,ask}_depth_{2,5,10}bps_{mean,min}` | each side of `book_depth_*` |
-| `slip_{buy,sell}_{10,100,500}k_bps_{mean,max}` | cost against the mid of a market order of 10k, 100k or 500k. Empty when the recorded book wasn't deep enough (`qc_slip_{n}k_coverage`), which is common for 500k on Bybit spot (50 levels) and on captures from before 0.12.0 of Kraken (25) and Bybit perpetuals (50) |
-| `eff_spread_bps`, `eff_spread_bps_{w}s` | what traders paid: twice the distance of each trade from the mid just before it, weighted by value |
-| `mid_open`, `mid_high`, `mid_low`, `mid_ret_{w}s` | mid price within the minute, and its log change |
-| `jump_share_{300,900}s` | share of price variance that came in jumps (bipower variation on 10-second returns) |
-| `trade_gap_cv_{w}s` | burstiness of trading: about 1 when trades arrive at random, higher in bursts |
-
-**Two different OFIs.** MAIC's `OFI_{w}s` is the imbalance of *trades*. `ofi_book_*` is the imbalance of changes in the *order book*, which is what most papers call OFI.
-
-Exchanges send book updates in batches (Binance every 100 ms), so changes that cancel out within a batch can't be seen. Compare `added`, `removed` and `ofi_book_*` across exchanges with that in mind.
-
-The same batching affects `eff_spread_bps`. The mid "just before" a trade can be up to a batch old, so when the quoted spread is a single tick (BTC), most of this column is the price move since the last book update and it comes out far above `book_spread_bps_*` (0.25 against 0.002 bps on Binance BTC on 13 Dec 2026). Read it as how far trades ran from the last known mid, not as a fee-like cost.
-
-Sums over a minute are empty when the book was valid for under 90% of it.
-
-**Checked on real data:** BTC on all eight feeds, 13 Dec 2026. Books were valid and never crossed, the median mid was within 0.011 bps of the last trade, minute returns correlated 0.98 to 0.99 with Binance spot, and OKX's contract size matched its open interest.
-
-`tools/check_all_venues.py` builds every series in a real capture and reports whether each book, price and open-interest figure holds up.
-
-**Where the code comes from.** This is the feature pipeline of the MAIC liquidity-stress study ([github.com/Goodie-Goody/maic](https://github.com/Goodie-Goody/maic)), copied unchanged into `crypto_lob_stream/features/_maic` with only its import paths rewritten. A test (`tests/test_features_golden.py`) checks that the package's features equal, column for column, those MAIC itself builds from the same capture. On 8–13 Dec 2026, features built from our own capture matched those built from an independent archive (CryptoHFTData) for nine series: 2-bp depth rank correlation 0.999, median difference 0, and every stress event matched within two minutes. Trade counts agreed (rank correlation ≥ 0.99) except on OKX ETH and SOL, where OKX's merged fills (see `fill_count`) lower the count.
-
-### Exporting only
-
-`crypto-lob-stream export` (needs `[export]`) stops after the first step: hourly order-book and trade files in the raw layout MAIC and CryptoHFTData use, `DEST/raw/{binance_spot|bybit_spot|okx_spot}/{orderbook|trades}/{SYMBOL}/{YYYY-MM-DD}/{HH}.parquet`; the other exchanges use their own name as the folder, and perpetuals add daily `funding/`, `open_interest/` and `liquidations/` files. It reads flush files (`YYYY-MM-DD-HHMMSS.parquet`) and compacted daily files (`YYYY-MM-DD.parquet`, as in the Hugging Face dataset). Event times are the exchange's own (`exchange_ts`); rows keep receive order, with snapshots first on a tie.
-
-## What changed in 0.12.2
-
-- **Shorter outages.** After a dropped connection the recorder now reconnects at once (it used to wait 5 seconds every time); only repeated failures wait longer, 1, 2, 4 ... up to 60 seconds.
-- **Dead connections are noticed in seconds.** After 10 seconds without a message the exchange is pinged; no answer within 5 seconds means the connection is dead, and it is replaced. This could take over 3 minutes before. A quiet market answers the ping and is left alone. See `silence_timeout` and `max_silence`.
-
-## What changed in 0.12.1
-
-- **Fixed: `export` and `features` could skip up to a second of data at the top of an hour** when reading the recorder's own files. File names are cut to the second, and a file named exactly on the hour was left out of the hour it ends in. The missing updates were noticed, so the book was marked not valid for the next 10 minutes: features built from such files are correct but have more empty minutes than they should. Captured data is not affected, nor are features built from daily files (such as the Hugging Face dataset's).
-
-## What changed in 0.12.0
-
-- **Fixed: Bybit linear funding.** Bybit sends only the ticker fields that changed, but a funding row was written only when the mark price, rate and next funding time came in one message, which left about six rows a day. The last known values are now kept, giving a row at every change of rate and up to one a second as the mark price moves. Funding captured with earlier versions stays sparse.
-- **Deeper books.** Bybit linear: 200 levels per side, sent every 100 ms (was 50 every 20 ms). Kraken: 100 levels (was 25). Both were too shallow to measure BTC depth within 2 bps reliably.
-- **Features for every exchange and any coin**: Coinbase, Kraken and the Binance, Bybit and OKX perpetuals join spot Binance, Bybit and OKX. `--series` also accepts an exchange name or `all`.
-- **Funding, open-interest and liquidation columns** for perpetuals.
-- **`export`** covers the same exchanges.
-- **Fixed:** `features --out` and `manifest --out` were refused on Python 3.10 and 3.11. Options of the main command can no longer be shortened (write `--output-dir` in full).
-- **Order-book OFI, depth per side, trading cost, effective spread and more** on every exchange (see above). MAIC's own columns are unchanged and still come first.
-
-## What changed in 0.11.0
-
-- **Features and stress events** (`[features]`): `crypto-lob-stream features` and `crypto_lob_stream.features`, the MAIC study's pipeline, tested equal to MAIC's own output (see above).
-- **`export` command**: captures to MAIC's hourly raw layout.
-- **Bybit subscriptions in batches of 10 topics.** Bybit spot ignores a subscribe request with more than 10 topics, so more than five coins on one connection got no data. Requests are now split, so any number of coins can share a connection.
-- **OKX fill counts.** New nullable `fill_count` column in `trades`, so trade counts on OKX can be made exact.
-- **uvloop** (opt-in, `[fast]`): used automatically when installed.
-
-Older files without `fill_count` still merge (`compact()` fills it with null).
-
-## What changed in 0.10.0
-
-- **Native `bookTicker`** (opt-in) for Binance and Binance Futures.
-- **Full liquidation fields** for Binance Futures: order type, time in force, status (`X`), average price (`ap`), last and cumulative filled quantity (`l`, `z`).
-- **Funding settlements**: the settled rate, time and mark, polled from Binance Futures' REST history.
-- **Connection log**: every WebSocket connect and disconnect, with the reason, in a `connections` table.
-- **Raw message capture** (opt-in): every message exactly as received, with receive time and order.
-- **Coverage manifests**: `crypto-lob-stream manifest DIR` writes per-file rows, sizes, SHA-256 checksums and time spans, plus a per-day summary.
-
-New tables are additive and the new liquidation columns are nullable, so existing readers and older files keep working (`compact()` fills missing columns with null).
-
-## What changed in 0.9.3
-
-- **Mid-connection snapshots are kept.** Bybit and OKX can push a fresh snapshot on an open connection, meaning "reset your book". Earlier versions stored only the first snapshot per connection and dropped later ones, so later deltas could be replayed onto a stale book. They are now stored in `snapshots/` and re-anchor gap detection.
-- **Counter resets are recorded.** An update id that goes backwards with no new snapshot is written to `gaps/` with a negative `gap_size`, instead of passing silently.
-- **Exact chaining for OKX and Binance Futures.** These exchanges link messages by "previous id equals last id" (`prevSeqId`/`seqId`, `pu`/`u`), not "+1"; a gap of exactly one message is now caught.
-- **Stable Bybit trade ids.** UUID trade ids were hashed with Python's per-process-salted `hash()`, so the same trade got a different id after every restart; they now use a stable hash. Contributed by Uchenna Ejike.
-- **Writes off the event loop.** Periodic Parquet/GCS writes now run in a worker thread, so a slow write no longer pauses the WebSocket readers.
+Every release is in the **[changelog](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/CHANGELOG.md)**.
 
 ---
 

@@ -1,0 +1,21 @@
+name: Something is wrong
+description: A crash, missing data or a wrong number
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How can we see it?
+      description: The command or code, the exchange and coin, and the error message or log lines. Remove any keys or tokens.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Version
+      description: "pip show crypto-lob-stream, and your Python version"
+    validations:
+      required: true

@@ -1,0 +1,25 @@
+name: Assign
+
+# New pull requests go to whoever opened them, new issues to the repository's owner.
+on:
+  pull_request:
+    types: [opened, reopened]
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  assign:
+    # a pull request from a fork gets a read-only token, so it is left for the owner
+    if: github.event_name == 'issues' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh api -X POST "repos/$REPO/issues/$NUMBER/assignees" -f "assignees[]=$WHO"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          WHO: ${{ github.event_name == 'issues' && github.repository_owner || github.event.pull_request.user.login }}
