@@ -298,10 +298,12 @@ def test_feeds_without_ids_replay_in_order_of_arrival(tmp_path, exchange, asset)
     _write_depth(tmp_path, exchange, asset, "2026-06-01-000500", [
         diff(990, 940, 99.0, 7.0),      # before the snapshot: already in it
         diff(1010, 960, 100.0, 0.0),    # sent before the snapshot reached us, received after it
-        diff(1020, 1005, 98.0, 2.0)])
+        diff(1020, 1005, 98.0, 2.0),
+        diff(1030, 1008, 97.0, 5.0),    # two updates to one price, sent in the other order:
+        diff(1040, 1003, 97.0, 6.0)])   # the last one received wins
     with warnings.catch_warnings():
         warnings.simplefilter("error")                  # an ordinary recording must not warn
-        assert reconstruct(str(tmp_path), exchange, asset).top()[0] == [(99.0, 1.0), (98.0, 2.0)]
+        assert reconstruct(str(tmp_path), exchange, asset).top()[0] == [(99.0, 1.0), (98.0, 2.0), (97.0, 6.0)]
 
 
 def _replay_coinbase(tmp_path, *files):
