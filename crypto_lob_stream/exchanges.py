@@ -718,7 +718,9 @@ class OKXSwapExchange(OKXExchange):
                         "exchange_ts":     int(d["ts"]) if "ts" in d else None,
                         "mark_price":      None,
                         "funding_rate":    float(d["fundingRate"]),
-                        "next_funding_ms": int(d["nextFundingTime"]),
+                        # fundingTime is the coming settlement, the one fundingRate is for.
+                        # OKX's nextFundingTime is the settlement after that.
+                        "next_funding_ms": int(d["fundingTime"]) if d.get("fundingTime") else None,
                     })
                 except (ValueError, TypeError, KeyError):
                     continue

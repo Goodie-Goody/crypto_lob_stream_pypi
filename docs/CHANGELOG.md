@@ -2,6 +2,10 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
 
+## 0.12.4
+
+- **Fixed: `next_funding_ms` on `okx_swap` was one settlement too late.** It was filled from OKX's `nextFundingTime`, which is the settlement after the coming one; it now comes from `fundingTime`. The funding rate itself was right, and features don't use this column. **Files recorded with 0.12.3 or earlier:** subtract one funding interval, normally 8 hours.
+
 ## 0.12.3
 
 - **Fixed: `reconstruct()` could leave out Coinbase updates that arrived just after the snapshot.** Coinbase has no sequence ids, and its snapshot was stamped with our clock but its updates with the exchange's, so updates sent in the moments before the snapshot arrived were dropped. Those levels stayed wrong until they next changed. Coinbase books are now replayed in the order received, with a warning if a row has an earlier receive time than the one before it, the sign that the recorder's clock was set back. A correction smaller than the gap between two rows leaves no such sign. Recorded files were not affected. Nor were features: they are built in order of receive time, which is the order of arrival unless the clock was set back.

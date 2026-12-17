@@ -795,14 +795,17 @@ def test_okx_swap_parses_funding_rate_with_null_mark_price():
     raw = {
         "arg": {"channel": "funding-rate", "instId": "BTC-USDT-SWAP"},
         "data": [{"instId": "BTC-USDT-SWAP", "fundingRate": "0.0001",
-                   "nextFundingTime": "1700028800000"}],
+                   "fundingTime": "1700006400000", "nextFundingTime": "1700035200000"}],
     }
     out = okx.parse_message(raw)
     assert len(out) == 1
     assert out[0]["type"] == "funding"
     assert out[0]["funding_rate"] == 0.0001
-    assert out[0]["next_funding_ms"] == 1700028800000
+    # the settlement this rate is for, as on the other exchanges; not the one after it
+    assert out[0]["next_funding_ms"] == 1700006400000
     assert out[0]["mark_price"] is None  # documented gap, see class docstring
+    del raw["data"][0]["fundingTime"]
+    assert okx.parse_message(raw)[0]["next_funding_ms"] is None     # unknown, never the wrong one
 
 
 def test_okx_swap_reuses_spot_books_and_trades_parsing():

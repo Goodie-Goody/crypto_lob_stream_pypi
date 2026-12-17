@@ -90,7 +90,7 @@ Matches are not written (that would be a row per update); only mismatches are pe
 | asset | string | |
 | mark_price | float64 | `None` for `okx_swap` — see [Known limitations](LIMITATIONS.md) |
 | funding_rate | float64 | |
-| next_funding_ms | int64 | Next funding settlement time (Unix ms) |
+| next_funding_ms | int64 | Time of the coming settlement, the one `funding_rate` is for (Unix ms). On `okx_swap`, files from before 0.12.4 hold the settlement after it |
 
 ## liquidations (futures/perps only)
 
