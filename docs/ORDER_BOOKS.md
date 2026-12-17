@@ -43,8 +43,8 @@ This operates entirely offline, on Parquet files already on disk. It doesn't run
 If you're not using Python, or want full control over the replay:
 
 1. Load the nearest `snapshots/` file whose `timestamp_ms` precedes your target window. Its `last_update_id` is the anchor.
-2. Discard depth diff rows at or before the snapshot anchor. On Coinbase and Kraken, compare `timestamp_ms` instead and keep every row from the snapshot's `timestamp_ms` on: they have no sequence ids, and Coinbase's snapshot and updates are stamped by different clocks.
-3. Apply remaining diffs in ascending `last_update_id` order (`timestamp_ms` on Coinbase and Kraken). Each diff's `quantity` is the level's new total size, not a delta — set it directly, and remove the level when `quantity` is `0.0`.
+2. Discard depth diff rows at or before the snapshot anchor. On Coinbase and Kraken, compare `timestamp_ms` instead and keep every row from the first one at or after the snapshot's `timestamp_ms`: they have no sequence ids, and Coinbase's snapshot and updates are stamped by different clocks.
+3. Apply remaining diffs in ascending `last_update_id` order (on Coinbase and Kraken, in the order the rows are stored, which is the order they arrived). Each diff's `quantity` is the level's new total size, not a delta — set it directly, and remove the level when `quantity` is `0.0`.
 4. **After every update, prune back to your intended depth.** This step is the fix for the ghost-level problem above — without it, you will reproduce it.
 5. Cross-check against `gaps/` for that exchange/asset — any gap row covering your window means a contiguous diff sequence isn't available across that point. Treat the gap as a hard reset rather than reconstructing across it; start again from the next snapshot, after checking that there is one. Binance and Binance Futures request a snapshot after missed updates, but the request can fail, and none is made when the exchange's counter goes backwards (a negative `gap_size`).
 

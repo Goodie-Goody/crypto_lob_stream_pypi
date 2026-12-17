@@ -214,19 +214,31 @@ def reconstruct(
     book = BookReconstructor(max_depth=max_depth, exchange=exchange)
     book.load_snapshot(snapshot_rows)
 
+    started = clock_set_back = False      # for feeds without sequence ids
     depth_files = sorted(depth_dir.glob("*.parquet"))
     for f in depth_files:
         table = pq.read_table(str(f))
         if exchange in NO_IDS:
             # No sequence ids. Coinbase's snapshot carries our clock and its updates the
             # exchange's, so comparing the two drops updates sent just before the snapshot
-            # arrived. The order of arrival is one clock: everything after it counts.
-            rows = [r for r in table.to_pylist() if r["timestamp_ms"] >= snapshot_ts]
-            rows.sort(key=lambda r: r["timestamp_ms"])
+            # arrived. Use the order of arrival, which is the order of the rows: start at
+            # the first one received at or after the snapshot and keep all that follow,
+            # unsorted, because our own clock can be set back while recording.
+            rows = table.to_pylist()
+            if not started:
+                start = next((i for i, r in enumerate(rows) if r["timestamp_ms"] >= snapshot_ts), len(rows))
+                rows, started = rows[start:], start < len(rows)
+            clock_set_back = clock_set_back or any(r["timestamp_ms"] < snapshot_ts for r in rows)
         else:
             rows = [r for r in table.to_pylist() if r["last_update_id"] > snapshot_anchor_id]
             rows.sort(key=lambda r: r["last_update_id"])
         if rows:
             book.apply_diffs(rows)
 
+    if clock_set_back:
+        warnings.warn(
+            f"The recorder's clock was set back around the latest {exchange}/{asset} snapshot, and "
+            f"{exchange} sends no sequence ids, so it can't be known for certain which updates came "
+            f"after it. Some price levels may be wrong until the next snapshot.",
+            UserWarning, stacklevel=2)
     return book

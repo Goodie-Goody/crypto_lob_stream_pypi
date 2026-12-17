@@ -299,4 +299,29 @@ def test_feeds_without_ids_replay_in_order_of_arrival(tmp_path, exchange, asset)
         diff(990, 940, 99.0, 7.0),      # before the snapshot: already in it
         diff(1010, 960, 100.0, 0.0),    # sent before the snapshot reached us, received after it
         diff(1020, 1005, 98.0, 2.0)])
-    assert reconstruct(str(tmp_path), exchange, asset).top()[0] == [(99.0, 1.0), (98.0, 2.0)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                  # an ordinary recording must not warn
+        assert reconstruct(str(tmp_path), exchange, asset).top()[0] == [(99.0, 1.0), (98.0, 2.0)]
+
+
+def _replay_coinbase(tmp_path, *files):
+    """Each file is a list of (received, price, quantity); the snapshot arrived at 100000."""
+    ex, asset = "coinbase", "BTC-USD"
+    _write_snapshot(tmp_path, ex, asset, "2026-06-01-000000", [
+        {"timestamp_ms": 100_000, "exchange": ex, "asset": asset, "side": "bid",
+         "price": 100.0, "quantity": 1.0, "last_update_id": 100_000}])
+    for n, rows in enumerate(files):
+        _write_depth(tmp_path, ex, asset, f"2026-06-01-00050{n}", [
+            {"timestamp_ms": ts, "exchange": ex, "asset": asset, "side": "bid", "price": price,
+             "quantity": qty, "first_update_id": ts, "last_update_id": ts} for ts, price, qty in rows])
+    return reconstruct(str(tmp_path), ex, asset).bids
+
+
+def test_clock_set_back_does_not_swap_updates(tmp_path):
+    """Set at 100100, removed at 100050 by a clock that was put back: the removal came last."""
+    assert _replay_coinbase(tmp_path, [(100_100, 99.0, 2.0), (100_050, 99.0, 0.0)]) == {100.0: 1.0}
+
+
+def test_clock_set_back_past_the_snapshot_keeps_updates_and_warns(tmp_path):
+    with pytest.warns(UserWarning, match="clock was set back"):
+        assert _replay_coinbase(tmp_path, [(100_100, 99.0, 2.0)], [(99_900, 99.0, 0.0)]) == {100.0: 1.0}
