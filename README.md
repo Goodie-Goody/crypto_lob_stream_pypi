@@ -671,6 +671,10 @@ Sums over a minute are empty when the book was valid for under 90% of it.
 
 `crypto-lob-stream export` (needs `[export]`) stops after the first step: hourly order-book and trade files in the raw layout MAIC and CryptoHFTData use, `DEST/raw/{binance_spot|bybit_spot|okx_spot}/{orderbook|trades}/{SYMBOL}/{YYYY-MM-DD}/{HH}.parquet`; the other exchanges use their own name as the folder, and perpetuals add daily `funding/`, `open_interest/` and `liquidations/` files. It reads flush files (`YYYY-MM-DD-HHMMSS.parquet`) and compacted daily files (`YYYY-MM-DD.parquet`, as in the Hugging Face dataset). Event times are the exchange's own (`exchange_ts`); rows keep receive order, with snapshots first on a tie.
 
+## What changed in 0.12.1
+
+- **Fixed: `export` and `features` could skip up to a second of data at the top of an hour** when reading the recorder's own files. File names are cut to the second, and a file named exactly on the hour was left out of the hour it ends in. The missing updates were noticed, so the book was marked not valid for the next 10 minutes: features built from such files are correct but have more empty minutes than they should. Captured data is not affected, nor are features built from daily files (such as the Hugging Face dataset's).
+
 ## What changed in 0.12.0
 
 - **Fixed: Bybit linear funding.** Bybit sends only the ticker fields that changed, but a funding row was written only when the mark price, rate and next funding time came in one message, which left about six rows a day. The last known values are now kept, giving a row at every change of rate and up to one a second as the mark price moves. Funding captured with earlier versions stays sparse.

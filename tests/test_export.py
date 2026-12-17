@@ -1,5 +1,5 @@
 """0.11.0: export to MAIC's hourly raw layout, and the uvloop runner."""
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -73,3 +73,24 @@ def test_run_loop_runs_a_coroutine():
     async def f():
         return 42
     assert _run_loop(f()) == 42
+
+
+@pytest.mark.parametrize("phase_ms", [0, 1, 400, 999, 1000, 60_000, 119_999])
+def test_no_rows_lost_at_the_hour_whenever_files_are_saved(tmp_path, phase_ms):
+    """The recorder saves every 2 minutes and names files to the second: every
+    row must land in exactly one hour, also when a file is saved just after the hour."""
+    t0 = int(datetime(2026, 12, 16, tzinfo=timezone.utc).timestamp() * 1000)
+    ts = list(range(t0, t0 + 3 * 3_600_000, 250))
+    d = tmp_path / "trades" / "binance" / "BTCUSDT"
+    d.mkdir(parents=True)
+    files = {}
+    for i, t in enumerate(ts):
+        files.setdefault(-((t0 + phase_ms - t - 1) // 120_000), []).append((t, i + 1))
+    for k, rows in files.items():
+        saved = datetime.fromtimestamp((t0 + phase_ms + k * 120_000) // 1000, timezone.utc)
+        assert max(t for t, _ in rows) < t0 + phase_ms + k * 120_000
+        pl.DataFrame({"timestamp_ms": [t for t, _ in rows], "exchange_ts": [t for t, _ in rows], "price": 1.0,
+                      "quantity": 1.0, "buyer_maker": True, "trade_id": [i for _, i in rows]}
+                     ).write_parquet(d / f"{saved:%Y-%m-%d-%H%M%S}.parquet")
+    st = export_series(tmp_path, tmp_path / "out", "binance.BTCUSDT", date(2026, 12, 16), date(2026, 12, 16))
+    assert st["trade_rows"] == len(ts)
