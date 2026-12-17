@@ -44,6 +44,10 @@ logger = logging.getLogger(__name__)
 OutputType = Literal["local", "gcs"]
 
 
+PONG_WAIT_S = 5        # how long an exchange gets to answer a ping
+STABLE_S = 60          # a connection that lasted this long is replaced at once
+
+
 @dataclass
 class _Feed:
     """One exchange + its asset list, run as an independent task inside the
@@ -136,6 +140,15 @@ class LOBStreamer:
         CRC32 checksum on every book message. Mismatches are logged and
         written to a "checksums" Parquet table. This never blocks or drops
         data; it's purely an integrity signal layered on top.
+    silence_timeout : float
+        Default 10. After this many seconds without a message, ask the
+        exchange for a sign of life (a WebSocket ping); no answer within 5
+        seconds means the connection is dead, and it is dropped and reopened.
+        A quiet market answers and is left alone. 0 turns the check off.
+    max_silence : float, optional
+        Default None (off). Reconnect after this many seconds without a
+        message even if the exchange still answers pings. Only for
+        connections that always carry a busy asset.
     log_dir : str
         Directory for rotating log files. Default "./logs".
     """
@@ -162,6 +175,8 @@ class LOBStreamer:
         resync_on_gap: bool = True,
         verify_checksums: bool = False,
         log_dir: str = "./logs",
+        silence_timeout: float = 10,
+        max_silence: Optional[float] = None,
     ):
         if output == "gcs" and not bucket:
             raise ValueError("bucket is required when output='gcs'.")
@@ -209,6 +224,8 @@ class LOBStreamer:
         self.book_ticker = book_ticker
         self.keep_raw = keep_raw
         self.funding_history_poll_interval = funding_history_poll_interval
+        self.silence_timeout = silence_timeout
+        self.max_silence = max_silence
         for f in self.feeds:
             f.exchange.book_ticker = book_ticker
         self.on_trade = on_trade
@@ -714,6 +731,48 @@ class LOBStreamer:
 
     # ── Main loop ─────────────────────────────────────────────────────────────
 
+    async def _watch_silence(self, ws, name: str, seen: dict):
+        """Drop a connection that has gone silent, so the reconnect loop can
+        replace it. A network path can die without either side being told;
+        left to itself that takes minutes to notice.
+
+        ``seen["n"]`` counts messages. Silence is counted in this task's own
+        one-second sleeps, not by the clock, so a busy event loop (which also
+        delays reading) is not mistaken for a silent exchange."""
+        last, quiet, next_ping = seen["n"], 0, self.silence_timeout
+        while True:
+            await asyncio.sleep(1)
+            if seen["n"] != last:
+                last, quiet, next_ping = seen["n"], 0, self.silence_timeout
+                continue
+            quiet += 1
+            dead = None
+            if self.max_silence and quiet >= self.max_silence:
+                dead = f"no message for {quiet} s"
+            elif self.silence_timeout and quiet >= next_ping:
+                try:
+                    await asyncio.wait_for(await ws.ping(), PONG_WAIT_S)
+                    next_ping = quiet + self.silence_timeout
+                except asyncio.TimeoutError:
+                    await asyncio.sleep(1)         # after a stall, let what has already arrived be read
+                    quiet += PONG_WAIT_S + 1
+                    if seen["n"] == last:
+                        dead = f"no message for {quiet} s and no answer to a ping"
+                except websockets.ConnectionClosed:
+                    return
+            if dead:
+                seen["dead"] = dead
+                logger.warning(f"[{name}] {dead}: dropping the connection")
+                ws.transport.abort()   # a polite close would wait for an answer that will not come
+                return
+
+    @staticmethod
+    def _next_delay(delay: float, lasted: float) -> float:
+        """Seconds to wait before reconnecting. None if the connection had been
+        up for a minute; otherwise 1, 2, 4 ... 60, so an exchange that is down
+        or refusing us is not hammered."""
+        return 0 if lasted >= STABLE_S else min(max(1, delay * 2), 60)
+
     async def _stream_feed(self, feed: _Feed):
         """Run one exchange's connection (covering all of that feed's
         assets) with its own independent reconnect loop. Multiple feeds run
@@ -722,11 +781,11 @@ class LOBStreamer:
         assets = feed.assets
         url = exch.ws_url(assets)
         subscribe_msgs = exch.subscribe_messages(assets)
-        reconnect_delay = 5
+        reconnect_delay = 0
 
         while True:
-            connected = False
-            reason = "closed"
+            connected, up_since, watcher = False, 0.0, None
+            reason, seen = "closed", {"n": 0}
             try:
                 logger.info(f"Connecting to {exch.name} WebSocket...")
                 async with websockets.connect(
@@ -737,7 +796,7 @@ class LOBStreamer:
                     )
                     connected = True
                     self._log_connection(exch.name, "main", "connect", url)
-                    reconnect_delay = 5
+                    up_since = time.monotonic()
 
                     for msg in subscribe_msgs:
                         await ws.send(json.dumps(msg))
@@ -752,7 +811,9 @@ class LOBStreamer:
                     else:
                         logger.info(f"[{exch.name}] Processing live stream (snapshot via socket).")
 
+                    watcher = asyncio.create_task(self._watch_silence(ws, exch.name, seen))
                     async for message in ws:
+                        seen["n"] += 1
                         self._capture_raw(exch.name, "main", message)
                         if message == "pong" or message == "ping":
                             continue
@@ -807,9 +868,11 @@ class LOBStreamer:
                 reason = "stopped"
                 raise
             except Exception as e:
-                reason = f"{type(e).__name__}: {e}"
-                logger.error(f"[{exch.name}] Stream error: {e}. Reconnecting in {reconnect_delay}s...")
+                reason = seen.get("dead") or f"{type(e).__name__}: {e}"
+                logger.error(f"[{exch.name}] Stream error: {reason}")
             finally:
+                if watcher:
+                    watcher.cancel()
                 if connected:
                     self._log_connection(exch.name, "main", "disconnect", reason)
                 # Allow snapshots to be re-taken on reconnect, for this feed only.
@@ -817,8 +880,10 @@ class LOBStreamer:
                     k for k in self._snapshot_taken if not k.startswith(f"{exch.name}:")
                 }
 
+            reconnect_delay = self._next_delay(
+                reconnect_delay, time.monotonic() - up_since if connected else 0)
+            logger.info(f"[{exch.name}] Reconnecting in {reconnect_delay}s...")
             await asyncio.sleep(reconnect_delay)
-            reconnect_delay = min(reconnect_delay * 2, 60)
 
     async def _stream_aux_feed(self, feed: _Feed):
         """Run an exchange's optional second connection (e.g. Binance
@@ -831,11 +896,11 @@ class LOBStreamer:
         if not url:
             return
         subscribe_msgs = exch.aux_subscribe_messages(assets)
-        reconnect_delay = 5
+        reconnect_delay = 0
 
         while True:
-            connected = False
-            reason = "closed"
+            connected, up_since, watcher = False, 0.0, None
+            reason, seen = "closed", {"n": 0}
             try:
                 logger.info(f"[{exch.name}] Connecting to auxiliary WebSocket...")
                 async with websockets.connect(
@@ -844,12 +909,14 @@ class LOBStreamer:
                     logger.info(f"[{exch.name}] Auxiliary connection established.")
                     connected = True
                     self._log_connection(exch.name, "aux", "connect", url)
-                    reconnect_delay = 5
+                    up_since = time.monotonic()
 
                     for msg in subscribe_msgs:
                         await ws.send(json.dumps(msg))
 
+                    watcher = asyncio.create_task(self._watch_silence(ws, exch.name, seen))
                     async for message in ws:
+                        seen["n"] += 1
                         self._capture_raw(exch.name, "aux", message)
                         if message == "pong" or message == "ping":
                             continue
@@ -866,17 +933,18 @@ class LOBStreamer:
                 reason = "stopped"
                 raise
             except Exception as e:
-                reason = f"{type(e).__name__}: {e}"
-                logger.error(
-                    f"[{exch.name}] Auxiliary stream error: {e}. "
-                    f"Reconnecting in {reconnect_delay}s..."
-                )
+                reason = seen.get("dead") or f"{type(e).__name__}: {e}"
+                logger.error(f"[{exch.name}] Auxiliary stream error: {reason}")
             finally:
+                if watcher:
+                    watcher.cancel()
                 if connected:
                     self._log_connection(exch.name, "aux", "disconnect", reason)
 
+            reconnect_delay = self._next_delay(
+                reconnect_delay, time.monotonic() - up_since if connected else 0)
+            logger.info(f"[{exch.name}] Reconnecting in {reconnect_delay}s...")
             await asyncio.sleep(reconnect_delay)
-            reconnect_delay = min(reconnect_delay * 2, 60)
 
     async def _poll_open_interest(self, exch: Exchange, asset: str):
         """Fetch and ingest one open-interest reading via REST, for

@@ -536,6 +536,8 @@ Config is saved to `~/.crypto_lob_stream/config.json`, so credentials apply auto
 | verify_checksums | bool | `False` | See "Data integrity" above |
 | log_dir | str | `"./logs"` | Directory for rotating log files |
 | book_ticker | bool | `False` | Also capture the native bookTicker stream (Binance, Binance Futures) — see "Schemas" |
+| silence_timeout | float | `10` | Seconds without a message before the exchange is pinged; a connection that does not answer within 5 seconds is replaced. `0` = off |
+| max_silence | float | None | Reconnect after this many seconds without a message even if pings are answered. Only for connections that always carry a busy asset |
 | keep_raw | bool | `False` | Also store every message exactly as received — see "Schemas" |
 | funding_history_poll_interval | int | `3600` | Seconds between REST polls of settled funding (binance_futures) |
 
@@ -670,6 +672,11 @@ Sums over a minute are empty when the book was valid for under 90% of it.
 ### Exporting only
 
 `crypto-lob-stream export` (needs `[export]`) stops after the first step: hourly order-book and trade files in the raw layout MAIC and CryptoHFTData use, `DEST/raw/{binance_spot|bybit_spot|okx_spot}/{orderbook|trades}/{SYMBOL}/{YYYY-MM-DD}/{HH}.parquet`; the other exchanges use their own name as the folder, and perpetuals add daily `funding/`, `open_interest/` and `liquidations/` files. It reads flush files (`YYYY-MM-DD-HHMMSS.parquet`) and compacted daily files (`YYYY-MM-DD.parquet`, as in the Hugging Face dataset). Event times are the exchange's own (`exchange_ts`); rows keep receive order, with snapshots first on a tie.
+
+## What changed in 0.12.2
+
+- **Shorter outages.** After a dropped connection the recorder now reconnects at once (it used to wait 5 seconds every time); only repeated failures wait longer, 1, 2, 4 ... up to 60 seconds.
+- **Dead connections are noticed in seconds.** After 10 seconds without a message the exchange is pinged; no answer within 5 seconds means the connection is dead, and it is replaced. This could take over 3 minutes before. A quiet market answers the ping and is left alone. See `silence_timeout` and `max_silence`.
 
 ## What changed in 0.12.1
 
