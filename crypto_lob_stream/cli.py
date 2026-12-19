@@ -329,6 +329,16 @@ def _add_stream_args(p: argparse.ArgumentParser):
         ),
     )
     p.add_argument(
+        "--checkpoint-interval",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help=(
+            "Also save each full order book every this many seconds (3600 = "
+            "every hour) to a checkpoints table. Off by default."
+        ),
+    )
+    p.add_argument(
         "--book-ticker",
         action="store_true",
         help=(
@@ -481,6 +491,7 @@ def _run_stream(args):
             verify_checksums=getattr(args, "verify_checksums", False),
             book_ticker=getattr(args, "book_ticker", False),
             keep_raw=getattr(args, "keep_raw", False),
+            checkpoint_interval=getattr(args, "checkpoint_interval", 0),
         )
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)

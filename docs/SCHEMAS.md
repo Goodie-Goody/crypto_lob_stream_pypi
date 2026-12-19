@@ -57,6 +57,10 @@ Coinbase and Kraken have no real exchange-assigned sequence number for `first_up
 
 A snapshot is captured at the start of every connection (and after reconnects), and again automatically whenever a gap is detected and `resync_on_gap=True`. Binance fetches it via REST; the other exchanges deliver it over the WebSocket.
 
+## checkpoints
+
+Same columns as `snapshots`. A full book saved every `checkpoint_interval` seconds, one second past the whole interval, if that is set (off by default). It is fetched separately from the recording, so replay it by time, not by id: see [Starting from a checkpoint](ORDER_BOOKS.md#starting-from-a-checkpoint).
+
 ## gaps
 
 | Field | Type | Notes |

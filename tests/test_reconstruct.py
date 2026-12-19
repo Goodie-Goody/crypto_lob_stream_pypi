@@ -325,3 +325,33 @@ def test_coinbase_replays_in_the_order_received(tmp_path):
 def test_coinbase_warns_when_the_clock_was_set_back(tmp_path, files, bids):
     with pytest.warns(UserWarning, match="clock was set back"):
         assert _replay_coinbase(tmp_path, *files) == bids
+
+
+# ── Kraken: ids are the exchange's times ──
+
+def _replay_kraken(tmp_path, anchor, rows):
+    """Bids after replaying (received, sent, price, quantity) onto a snapshot received at
+    100000 with the time `anchor`, holding 1 at 100.0."""
+    ex, asset = "kraken", "BTC/USD"
+    _write_snapshot(tmp_path, ex, asset, "2026-06-01-000000", [
+        {"timestamp_ms": 100_000, "exchange": ex, "asset": asset, "side": "bid",
+         "price": 100.0, "quantity": 1.0, "last_update_id": anchor}])
+    _write_depth(tmp_path, ex, asset, "2026-06-01-000500", [
+        {"timestamp_ms": ts, "exchange_ts": sent, "exchange": ex, "asset": asset, "side": "bid",
+         "price": price, "quantity": qty, "first_update_id": sent, "last_update_id": sent}
+        for ts, sent, price, qty in rows])
+    return reconstruct(str(tmp_path), ex, asset).bids
+
+
+def test_kraken_keeps_an_update_from_the_snapshots_millisecond(tmp_path):
+    assert _replay_kraken(tmp_path, 99_950, [
+        (99_990, 99_949, 99.0, 7.0),        # older than the snapshot: already in it
+        (100_001, 99_950, 100.0, 0.0),      # same millisecond, sent after it
+        (100_020, 99_960, 97.0, 6.0)]) == {97.0: 6.0}
+
+
+def test_kraken_snapshot_without_its_own_time(tmp_path):
+    assert _replay_kraken(tmp_path, 100_000, [      # stamped by our clock instead
+        (99_990, 99_940, 99.0, 7.0),
+        (100_010, 99_960, 100.0, 0.0),              # looks older, but arrived after it
+        (100_020, 100_008, 97.0, 6.0)]) == {97.0: 6.0}

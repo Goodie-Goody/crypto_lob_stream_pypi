@@ -212,11 +212,13 @@ def reconstruct(
     book = BookReconstructor(max_depth=max_depth, exchange=exchange)
     book.load_snapshot(snapshot_rows)
 
+    # Is the snapshot stamped by our clock? Always on Coinbase; on Kraken only if its own time was missing.
+    our_clock = exchange == "coinbase" or (exchange == "kraken" and snapshot_anchor_id == snapshot_ts)
     last_ts, started, clock_set_back = 0, False, False
     for f in sorted(depth_dir.glob("*.parquet")):
         rows = pq.read_table(str(f)).to_pylist()
-        if exchange == "coinbase":
-            # Its updates carry the exchange's time and its snapshot ours, so the ids can't
+        if our_clock:
+            # The updates carry the exchange's time and the snapshot ours, so the ids can't
             # be compared. Replay in the order received, which is the order of the rows,
             # from the first one that either clock puts after the snapshot.
             received = []
@@ -229,6 +231,11 @@ def reconstruct(
                 if started:
                     received.append(r)
             rows = received
+        elif exchange == "kraken":
+            # Its ids are times in milliseconds: an update can share the snapshot's, so keep
+            # it (sizes are absolute, applying one twice is harmless). Rows are already in
+            # the order received.
+            rows = [r for r in rows if r["last_update_id"] >= snapshot_anchor_id]
         else:
             rows = [r for r in rows if r["last_update_id"] > snapshot_anchor_id]
             rows.sort(key=lambda r: r["last_update_id"])

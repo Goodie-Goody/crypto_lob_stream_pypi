@@ -149,6 +149,10 @@ class LOBStreamer:
         Default None (off). Reconnect after this many seconds without a
         message even if the exchange still answers pings. Only for
         connections that always carry a busy asset.
+    checkpoint_interval : int
+        Default 0 (off). Every this many seconds (3600: on the hour), also
+        save each full order book to a "checkpoints" table. They are fetched
+        separately, so the recording itself is not interrupted.
     log_dir : str
         Directory for rotating log files. Default "./logs".
     """
@@ -177,7 +181,10 @@ class LOBStreamer:
         log_dir: str = "./logs",
         silence_timeout: float = 10,
         max_silence: Optional[float] = None,
+        checkpoint_interval: int = 0,
     ):
+        if checkpoint_interval and checkpoint_interval < 60:
+            raise ValueError("checkpoint_interval must be 0 (off) or at least 60 seconds.")
         if output == "gcs" and not bucket:
             raise ValueError("bucket is required when output='gcs'.")
         if output not in ("local", "gcs"):
@@ -226,6 +233,7 @@ class LOBStreamer:
         self.funding_history_poll_interval = funding_history_poll_interval
         self.silence_timeout = silence_timeout
         self.max_silence = max_silence
+        self.checkpoint_interval = checkpoint_interval
         for f in self.feeds:
             f.exchange.book_ticker = book_ticker
         self.on_trade = on_trade
@@ -241,6 +249,7 @@ class LOBStreamer:
         # never collides.
         self._trade_buffer: dict = defaultdict(list)
         self._depth_buffer: dict = defaultdict(list)
+        self._checkpoint_buffer: dict = defaultdict(list)
         self._gap_buffer: dict = defaultdict(list)
         self._checksum_buffer: dict = defaultdict(list)
         self._funding_buffer: dict = defaultdict(list)
@@ -299,27 +308,32 @@ class LOBStreamer:
 
     # ── Snapshot fetch (REST-based exchanges, e.g. Binance) ─────────────────────
 
-    async def _fetch_snapshot(self, exch: Exchange, asset: str):
+    @staticmethod
+    async def _get_snapshot(exch: Exchange, asset: str) -> List[dict]:
+        """The full book over REST, or [] if that failed (it is logged) or the
+        exchange only delivers it over the socket."""
         url = exch.snapshot_url(asset)
         if not url:
-            # Exchange delivers its snapshot over the socket; nothing to fetch.
-            return
+            return []
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     if resp.status != 200:
                         logger.error(f"Snapshot HTTP {resp.status} for {exch.name}/{asset}")
-                        return
+                        return []
                     raw = await resp.json()
         except Exception as e:
             logger.error(f"Snapshot fetch failed for {exch.name}/{asset}: {e}")
-            return
-
-        records = exch.parse_snapshot(asset, raw)
-        if not records:
-            return
+            return []
+        records = exch.parse_snapshot(asset, raw) or []
         for r in records:
             r["exchange"] = exch.name
+        return records
+
+    async def _fetch_snapshot(self, exch: Exchange, asset: str):
+        records = await self._get_snapshot(exch, asset)
+        if not records:
+            return
         ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S")
         self._write(records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str)
         last_uid = records[0].get("last_update_id", 0)
@@ -355,6 +369,51 @@ class LOBStreamer:
             self._last_update_id[key] = last_uid
             self._last_batch_seen.pop(key, None)
             self._after_snapshot.add(key)
+
+    # ── Checkpoints: full books at a regular interval ────────────────────────
+
+    async def _socket_books(self, feed: _Feed, books: dict):
+        """Fill books with {asset: snapshot rows}, over a second connection."""
+        exch = feed.exchange
+        async with websockets.connect(exch.ws_url(feed.assets), max_size=exch.ws_max_size) as ws:
+            for msg in exch.subscribe_messages(feed.assets):
+                await ws.send(json.dumps(msg))
+            async for message in ws:
+                try:
+                    raw = json.loads(message, parse_float=str)
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(raw, dict) or not exch.is_socket_snapshot(raw):
+                    continue
+                asset = exch.socket_snapshot_asset(raw)
+                if asset in feed.assets and asset not in books:
+                    books[asset] = [r | {"exchange": exch.name} for r in exch.parse_snapshot(asset, raw)]
+                    if len(books) == len(feed.assets):
+                        return
+
+    async def _take_checkpoint(self, feed: _Feed, timeout: float = 30):
+        """Save every full book of this feed. Never touches the live stream, its
+        gap detection or the snapshots table. A failure is logged, not raised."""
+        exch, books = feed.exchange, {}
+        try:
+            if exch.snapshot_url(feed.assets[0]):
+                for asset in feed.assets:
+                    books[asset] = await self._get_snapshot(exch, asset)
+            else:
+                await asyncio.wait_for(self._socket_books(feed, books), timeout)
+        except Exception as e:
+            logger.error(f"[{exch.name}] Checkpoint: {type(e).__name__}: {e}")
+        for asset, records in books.items():
+            self._checkpoint_buffer[self._key(exch.name, asset)].extend(records)
+        missing = [a for a in feed.assets if not books.get(a)]
+        if missing:
+            logger.warning(f"[{exch.name}] No checkpoint this time for {missing}")
+
+    async def _checkpoint_loop(self, feed: _Feed):
+        while True:
+            # one second past each whole interval, so a daily file starts with a full book
+            await asyncio.sleep(self.checkpoint_interval - (time.time() - 1) % self.checkpoint_interval)
+            await self._take_checkpoint(feed)
 
     # ── Gap detection ────────────────────────────────────────────────────────
 
@@ -619,6 +678,7 @@ class LOBStreamer:
         return [
             (self._trade_buffer,    TRADE_SCHEMA,    "trades"),
             (self._depth_buffer,    DEPTH_SCHEMA,    "depth"),
+            (self._checkpoint_buffer, SNAPSHOT_SCHEMA, "checkpoints"),
             (self._gap_buffer,      GAP_SCHEMA,      "gaps"),
             (self._checksum_buffer, CHECKSUM_SCHEMA, "checksums"),
             (self._funding_buffer,  FUNDING_SCHEMA,  "funding"),
@@ -1020,6 +1080,8 @@ class LOBStreamer:
 
         tasks = [self._stream_feed(f) for f in self.feeds]
         for f in self.feeds:
+            if self.checkpoint_interval:
+                tasks.append(self._checkpoint_loop(f))
             if f.exchange.aux_ws_url(f.assets):
                 tasks.append(self._stream_aux_feed(f))
             if any(f.exchange.open_interest_url(a) for a in f.assets):
