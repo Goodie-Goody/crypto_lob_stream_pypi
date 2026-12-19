@@ -165,6 +165,21 @@ CONNECTION_SCHEMA = pa.schema([
     ("detail",       pa.string()),   # URL on connect; reason on disconnect
 ])
 
+# Maintenance announced by the exchange (opt-in, maintenance_interval).
+# One row when a notice first appears and one each time it changes.
+MAINTENANCE_SCHEMA = pa.schema([
+    ("timestamp_ms", pa.int64()),    # when we read it
+    ("exchange",     pa.string()),
+    ("asset",        pa.string()),   # always "ALL"
+    ("notice_id",    pa.string()),
+    ("state",        pa.string()),   # as sent, or "scheduled" (Kraken); "removed" = no longer listed
+    ("start_ms",     pa.int64()),
+    ("end_ms",       pa.int64()),    # expected end; null if not given
+    ("affects",      pa.string()),   # services, comma-separated
+    ("title",        pa.string()),
+    ("url",          pa.string()),
+])
+
 # Original exchange messages, exactly as received (opt-in, keep_raw=True).
 RAW_SCHEMA = pa.schema([
     ("timestamp_ms", pa.int64()),    # local receive time

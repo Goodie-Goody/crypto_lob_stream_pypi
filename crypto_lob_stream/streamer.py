@@ -18,6 +18,7 @@ from .schemas import (
     CHECKSUM_SCHEMA,
     CONNECTION_SCHEMA,
     FUNDING_SETTLEMENT_SCHEMA,
+    MAINTENANCE_SCHEMA,
     RAW_SCHEMA,
     DEPTH_SCHEMA,
     FUNDING_SCHEMA,
@@ -153,6 +154,10 @@ class LOBStreamer:
         Default 0 (off). Every this many seconds (3600: on the hour), also
         save each full order book to a "checkpoints" table. They are fetched
         separately, so the recording itself is not interrupted.
+    maintenance_interval : int
+        Default 0 (off). Every this many seconds, read the maintenance the
+        exchange has announced (Kraken, Bybit, OKX) and save what is new or
+        changed to a "maintenance" table.
     log_dir : str
         Directory for rotating log files. Default "./logs".
     """
@@ -182,7 +187,10 @@ class LOBStreamer:
         silence_timeout: float = 10,
         max_silence: Optional[float] = None,
         checkpoint_interval: int = 0,
+        maintenance_interval: int = 0,
     ):
+        if maintenance_interval and maintenance_interval < 60:
+            raise ValueError("maintenance_interval must be 0 (off) or at least 60 seconds.")
         if checkpoint_interval and checkpoint_interval < 60:
             raise ValueError("checkpoint_interval must be 0 (off) or at least 60 seconds.")
         if output == "gcs" and not bucket:
@@ -234,6 +242,7 @@ class LOBStreamer:
         self.silence_timeout = silence_timeout
         self.max_silence = max_silence
         self.checkpoint_interval = checkpoint_interval
+        self.maintenance_interval = maintenance_interval
         for f in self.feeds:
             f.exchange.book_ticker = book_ticker
         self.on_trade = on_trade
@@ -250,6 +259,8 @@ class LOBStreamer:
         self._trade_buffer: dict = defaultdict(list)
         self._depth_buffer: dict = defaultdict(list)
         self._checkpoint_buffer: dict = defaultdict(list)
+        self._maintenance_buffer: dict = defaultdict(list)
+        self._notices: dict = {}      # {exchange: {notice_id: notice}}, as last read
         self._gap_buffer: dict = defaultdict(list)
         self._checksum_buffer: dict = defaultdict(list)
         self._funding_buffer: dict = defaultdict(list)
@@ -421,6 +432,45 @@ class LOBStreamer:
             await asyncio.sleep(due * every - now)
             await self._take_checkpoint(feed)
             last = due
+
+    # ── Announced maintenance ────────────────────────────────────────────────
+
+    def _store_notices(self, name: str, notices: List[dict]):
+        """Save the notices that are new, changed, or no longer listed."""
+        now = int(time.time() * 1000)
+        over = ("completed", "canceled")
+        # Bybit also lists its whole history: skip what was over more than a day ago.
+        new = {n["notice_id"]: n for n in notices
+               if n["state"] not in over or (n["end_ms"] or now) > now - 86_400_000}
+        old = self._notices.get(name, {})
+        rows = [n for i, n in new.items() if n != old.get(i)]
+        rows += [n | {"state": "removed"} for i, n in old.items() if i not in new and n["state"] not in over]
+        self._notices[name] = new
+        for n in rows:
+            self._maintenance_buffer[self._key(name, "ALL")].append(
+                n | {"timestamp_ms": now, "exchange": name, "asset": "ALL"})
+            logger.info(f"[{name}] Maintenance {n['state']}: {n['title']}")
+
+    async def _poll_maintenance(self, exchanges: List[Exchange]):
+        """Read one feed, for every exchange that uses it. If it fails, what is known stays as it was."""
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(exchanges[0].maintenance_url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    resp.raise_for_status()
+                    notices = exchanges[0].parse_maintenance(await resp.json())
+            for exch in exchanges:
+                self._store_notices(exch.name, notices)
+        except Exception as e:
+            logger.warning(f"[{exchanges[0].name}] Maintenance feed: {type(e).__name__}: {e}")
+
+    async def _maintenance_loop(self):
+        by_url = defaultdict(list)        # spot and perpetuals share a feed: ask once (OKX allows one request per 5 s)
+        for f in self.feeds:
+            if f.exchange.maintenance_url:
+                by_url[f.exchange.maintenance_url].append(f.exchange)
+        while by_url:
+            await asyncio.gather(*[self._poll_maintenance(e) for e in by_url.values()])
+            await asyncio.sleep(self.maintenance_interval)
 
     # ── Gap detection ────────────────────────────────────────────────────────
 
@@ -686,6 +736,7 @@ class LOBStreamer:
             (self._trade_buffer,    TRADE_SCHEMA,    "trades"),
             (self._depth_buffer,    DEPTH_SCHEMA,    "depth"),
             (self._checkpoint_buffer, SNAPSHOT_SCHEMA, "checkpoints"),
+            (self._maintenance_buffer, MAINTENANCE_SCHEMA, "maintenance"),
             (self._gap_buffer,      GAP_SCHEMA,      "gaps"),
             (self._checksum_buffer, CHECKSUM_SCHEMA, "checksums"),
             (self._funding_buffer,  FUNDING_SCHEMA,  "funding"),
@@ -1090,6 +1141,8 @@ class LOBStreamer:
             retry_gcs_fallbacks(self.fallback_dir, self.bucket)
 
         tasks = [self._stream_feed(f) for f in self.feeds]
+        if self.maintenance_interval:
+            tasks.append(self._maintenance_loop())
         for f in self.feeds:
             if self.checkpoint_interval:
                 tasks.append(self._checkpoint_loop(f))

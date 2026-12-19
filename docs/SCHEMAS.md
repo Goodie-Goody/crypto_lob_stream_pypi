@@ -155,6 +155,26 @@ Polled from Binance Futures' REST funding history (default hourly, `funding_hist
 
 Coverage and downtime, recorded in the data itself: the interval between a `disconnect` and the next `connect` is time when nothing was captured.
 
+## maintenance (opt-in, from 0.14.0)
+
+| Field | Type | Notes |
+|---|---|---|
+| timestamp_ms | int64 | When the notice was read (Unix ms) |
+| exchange | string | `kraken`, `bybit`, `bybit_linear`, `okx` or `okx_swap`. Spot and perpetuals share one feed, so each gets every notice |
+| asset | string | Always `ALL` |
+| notice_id | string | The exchange's id. OKX has none, so it is made of the start time, service and title |
+| state | string | Bybit and OKX: as sent (`scheduled`, `ongoing`, `pre_open`, `completed`, `canceled`). Kraken: `scheduled`. `removed`: no longer listed |
+| start_ms | int64 | Announced start |
+| end_ms | int64 (nullable) | Expected end. Bybit changes it to the real end once completed |
+| affects | string | What is affected, comma-separated: not every notice stops market data |
+| title, url | string | As sent; `url` can be empty |
+
+Enable with `maintenance_interval=900` / `--maintenance-interval 900` (every 15 minutes). There is one row when a notice first appears and one each time it changes, so use the last row of each `notice_id`. After a restart, notices still listed are saved again.
+
+`removed` before `start_ms` means it was called off or, on OKX, moved. After `start_ms` it means it has started or finished: Kraken lists only what is coming, and OKX drops a notice once it is over.
+
+This is what the exchange announced, not what happened: use `connections` and the data itself for that. Binance and Coinbase are not covered. Bybit does not announce interruptions under 10 seconds, and unplanned outages are mostly missing.
+
 ## book_ticker (opt-in, from 0.10.0)
 
 | Field | Type | Notes |

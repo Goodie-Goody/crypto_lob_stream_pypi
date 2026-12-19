@@ -339,6 +339,16 @@ def _add_stream_args(p: argparse.ArgumentParser):
         ),
     )
     p.add_argument(
+        "--maintenance-interval",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help=(
+            "Every this many seconds, read the maintenance announced by Kraken, "
+            "Bybit and OKX and save it to a maintenance table. Off by default."
+        ),
+    )
+    p.add_argument(
         "--book-ticker",
         action="store_true",
         help=(
@@ -492,6 +502,7 @@ def _run_stream(args):
             book_ticker=getattr(args, "book_ticker", False),
             keep_raw=getattr(args, "keep_raw", False),
             checkpoint_interval=getattr(args, "checkpoint_interval", 0),
+            maintenance_interval=getattr(args, "maintenance_interval", 0),
         )
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)

@@ -23,6 +23,7 @@
 | book_ticker | bool | `False` | Also capture the native bookTicker stream (Binance, Binance Futures) — see [Output tables](SCHEMAS.md) |
 | silence_timeout | float | `10` | Seconds without a message before the exchange is pinged; a connection that does not answer within 5 seconds is replaced. `0` = off |
 | checkpoint_interval | int | `0` | Also save each full order book every this many seconds (`3600` = every hour) to a `checkpoints` table. `0` = off |
+| maintenance_interval | int | `0` | Every this many seconds (`900` = 15 minutes), save the maintenance announced by Kraken, Bybit and OKX to a `maintenance` table. `0` = off |
 | max_silence | float | None | Reconnect after this many seconds without a message even if pings are answered. Only for connections that always carry a busy asset |
 | keep_raw | bool | `False` | Also store every message exactly as received — see [Output tables](SCHEMAS.md) |
 | funding_history_poll_interval | int | `3600` | Seconds between REST polls of settled funding (binance_futures) |

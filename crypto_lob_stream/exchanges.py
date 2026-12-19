@@ -41,7 +41,13 @@ import hashlib
 import time
 import zlib
 from abc import ABC, abstractmethod
+from datetime import datetime
 from typing import List, Optional, Tuple
+
+
+def _iso_ms(text: Optional[str]) -> Optional[int]:
+    """'2026-05-11T09:00:00Z' as milliseconds."""
+    return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000) if text else None
 
 
 class Exchange(ABC):
@@ -167,6 +173,15 @@ class Exchange(ABC):
         return ""
 
     def parse_funding_history(self, asset: str, raw) -> List[dict]:
+        return []
+
+    # Public REST feed of announced maintenance. "" (default) means none.
+    maintenance_url: str = ""
+
+    def parse_maintenance(self, raw: dict) -> List[dict]:
+        """Announced maintenance as rows of MAINTENANCE_SCHEMA, without the
+        time, exchange and asset. Must raise if the exchange answered with an
+        error, so that it is not mistaken for "nothing announced"."""
         return []
 
     def open_interest_url(self, asset: str) -> str:
@@ -494,6 +509,25 @@ class OKXExchange(Exchange):
     ws_max_size = 16 * 1024 * 1024  # books snapshots can be large
     sequence_link_offset = 0  # prevSeqId must equal the previous seqId
 
+    maintenance_url = "https://www.okx.com/api/v5/system/status"     # scheduled, ongoing and pre-open
+    _SERVICES = {"0": "websocket", "5": "trading", "6": "block trading", "7": "trading bot",
+                 "8": "trading (some accounts)", "9": "trading (some products)", "10": "spread trading",
+                 "11": "copy trading", "99": "other"}
+
+    def parse_maintenance(self, raw: dict) -> List[dict]:
+        if str(raw.get("code")) != "0":
+            raise ValueError(f"{raw.get('code')}: {raw.get('msg')}")
+        return [{
+            # OKX gives no id. A notice moved to another time therefore counts as a new one.
+            "notice_id": f"{n['begin']}-{n.get('serviceType')}-{n.get('title')}",
+            "state":     n["state"],
+            "start_ms":  int(n["begin"]),
+            "end_ms":    int(n["end"]) if n.get("end") else None,
+            "affects":   self._SERVICES.get(str(n.get("serviceType")), str(n.get("serviceType"))),
+            "title":     n.get("title"),
+            "url":       n.get("href"),
+        } for n in raw["data"] if str(n.get("env")) != "2"]          # 2 = demo trading
+
     def ws_url(self, assets: List[str]) -> str:
         return "wss://ws.okx.com:8443/ws/v5/public"
 
@@ -809,6 +843,21 @@ class KrakenExchange(Exchange):
     has_sequence_ids = False
     supports_checksum = True
 
+    maintenance_url = "https://api.kraken.com/0/public/MaintenanceSchedule"     # the next 7 days
+
+    def parse_maintenance(self, raw: dict) -> List[dict]:
+        if raw.get("error"):
+            raise ValueError(raw["error"])
+        return [{
+            "notice_id": str(e["event_id"]),
+            "state":     "scheduled",
+            "start_ms":  _iso_ms(e["expected_start_utc"]),
+            "end_ms":    _iso_ms(e.get("expected_end_utc")),
+            "affects":   ", ".join(e.get("affected_services") or []),
+            "title":     e.get("title"),
+            "url":       e.get("source_url"),
+        } for e in raw["result"]["events"]]
+
     def __init__(self):
         # Live top-of-book mirror per asset, maintained only when checksum
         # verification is active: {asset: {"bid": {price: (price_str, qty_str)},
@@ -1114,6 +1163,25 @@ class BybitExchange(Exchange):
 
     name = "bybit"
     ws_max_size = 16 * 1024 * 1024
+
+    maintenance_url = "https://api.bybit.com/v5/system/status"     # not for interruptions under 10 seconds
+    _PRODUCTS = {1: "futures", 2: "spot", 3: "option"}
+    _SERVICES = {1: "trading", 2: "trading over REST", 3: "trading over websocket", 4: "private websocket",
+                 5: "market data"}
+
+    def parse_maintenance(self, raw: dict) -> List[dict]:
+        if str(raw.get("retCode")) != "0":
+            raise ValueError(f"{raw.get('retCode')}: {raw.get('retMsg')}")
+        return [{
+            "notice_id": n["id"],
+            "state":     n["state"],
+            "start_ms":  int(n["begin"]),
+            "end_ms":    int(n["end"]) if n.get("end") else None,
+            "affects":   ", ".join([self._PRODUCTS.get(p, str(p)) for p in n.get("product") or []]
+                                   + [self._SERVICES.get(v, str(v)) for v in n.get("serviceTypes") or []]),
+            "title":     n.get("title"),
+            "url":       n.get("href"),
+        } for n in raw["result"]["list"] if str(n.get("env")) != "2"]          # 2 = demo trading
 
     def ws_url(self, assets: List[str]) -> str:
         return "wss://stream.bybit.com/v5/public/spot"
