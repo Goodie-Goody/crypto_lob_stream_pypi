@@ -2,6 +2,12 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
 
+## 0.13.0
+
+- **New: `checkpoint_interval` saves each full order book at a regular interval** (3600 = every hour), to a new `checkpoints` table. Snapshots are only taken when a connection opens or after missed updates, so a steady recording could go a day or more without one. Checkpoints give every day its own starting point, and an independent book to compare a rebuilt one with. They are fetched separately (REST on Binance, a short second connection elsewhere): the recording is not interrupted, and the `snapshots` table and features are unchanged. Off by default. See [Starting from a checkpoint](ORDER_BOOKS.md#starting-from-a-checkpoint).
+- **Fixed: `reconstruct()` left out Kraken updates with the same time, to the millisecond, as the snapshot.** Kraken has no sequence ids, only times, so such an update can be newer than the snapshot. If Kraken ever sends a snapshot without its time, updates are now replayed in the order received, as on Coinbase. Recorded files and features were not affected.
+- **Fixed: one folder that can't be written no longer stops the saving of everything else.** The error is logged and that table is tried again at the next save.
+
 ## 0.12.4
 
 - **Fixed: `next_funding_ms` on `okx_swap` was one settlement too late.** It was filled from OKX's `nextFundingTime`, which is the settlement after the coming one; it now comes from `fundingTime`. The funding rate itself was right, and features don't use this column. **Files recorded with 0.12.3 or earlier:** subtract one funding interval, normally 8 hours. You can tell them apart without knowing the version: in an old file the time is more than one interval ahead of `timestamp_ms`.
