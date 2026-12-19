@@ -90,7 +90,7 @@ lob_data/{table}/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet
 | `snapshots` | a price level of a full order book |
 | `gaps` | a break in the message sequence |
 | `connections` | a connect or disconnect |
-| `maintenance` | opt-in: maintenance announced by Kraken, Bybit or OKX |
+| `maintenance` | opt-in: maintenance announced by Kraken or OKX |
 | `funding`, `funding_settlements` | a predicted funding rate; a settled one (Binance futures) |
 | `open_interest`, `liquidations` | an open-interest reading; a forced liquidation (futures) |
 | `checksums` | a checksum mismatch (Kraken) |

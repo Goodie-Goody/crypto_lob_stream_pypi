@@ -1164,25 +1164,6 @@ class BybitExchange(Exchange):
     name = "bybit"
     ws_max_size = 16 * 1024 * 1024
 
-    maintenance_url = "https://api.bybit.com/v5/system/status"     # not for interruptions under 10 seconds
-    _PRODUCTS = {1: "futures", 2: "spot", 3: "option"}
-    _SERVICES = {1: "trading", 2: "trading over REST", 3: "trading over websocket", 4: "private websocket",
-                 5: "market data"}
-
-    def parse_maintenance(self, raw: dict) -> List[dict]:
-        if str(raw.get("retCode")) != "0":
-            raise ValueError(f"{raw.get('retCode')}: {raw.get('retMsg')}")
-        return [{
-            "notice_id": n["id"],
-            "state":     n["state"],
-            "start_ms":  int(n["begin"]),
-            "end_ms":    int(n["end"]) if n.get("end") else None,
-            "affects":   ", ".join([self._PRODUCTS.get(p, str(p)) for p in n.get("product") or []]
-                                   + [self._SERVICES.get(v, str(v)) for v in n.get("serviceTypes") or []]),
-            "title":     n.get("title"),
-            "url":       n.get("href"),
-        } for n in raw["result"]["list"] if str(n.get("env")) != "2"]          # 2 = demo trading
-
     def ws_url(self, assets: List[str]) -> str:
         return "wss://stream.bybit.com/v5/public/spot"
 

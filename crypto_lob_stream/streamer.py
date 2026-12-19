@@ -156,7 +156,7 @@ class LOBStreamer:
         separately, so the recording itself is not interrupted.
     maintenance_interval : int
         Default 0 (off). Every this many seconds, read the maintenance the
-        exchange has announced (Kraken, Bybit, OKX) and save what is new or
+        exchange has announced (Kraken, OKX) and save what is new or
         changed to a "maintenance" table.
     log_dir : str
         Directory for rotating log files. Default "./logs".
@@ -438,13 +438,9 @@ class LOBStreamer:
     def _store_notices(self, name: str, notices: List[dict]):
         """Save the notices that are new, changed, or no longer listed."""
         now = int(time.time() * 1000)
-        over = ("completed", "canceled")
-        # Bybit also lists its whole history: skip what was over more than a day ago.
-        new = {n["notice_id"]: n for n in notices
-               if n["state"] not in over or (n["end_ms"] or now) > now - 86_400_000}
-        old = self._notices.get(name, {})
+        new, old = {n["notice_id"]: n for n in notices}, self._notices.get(name, {})
         rows = [n for i, n in new.items() if n != old.get(i)]
-        rows += [n | {"state": "removed"} for i, n in old.items() if i not in new and n["state"] not in over]
+        rows += [n | {"state": "removed"} for i, n in old.items() if i not in new]
         self._notices[name] = new
         for n in rows:
             self._maintenance_buffer[self._key(name, "ALL")].append(

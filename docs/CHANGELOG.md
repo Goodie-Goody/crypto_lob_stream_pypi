@@ -4,7 +4,7 @@
 
 ## 0.14.0
 
-- **New: `maintenance_interval` saves the maintenance that Kraken, Bybit and OKX announce**, to a new `maintenance` table, so that a quiet period can be told apart from a missed one. One row when a notice appears and one each time it changes. Off by default. See [maintenance](SCHEMAS.md#maintenance-opt-in-from-0140).
+- **New: `maintenance_interval` saves the maintenance that Kraken and OKX announce**, to a new `maintenance` table, so that a quiet period can be told apart from a missed one. One row when a notice appears and one each time it changes. Off by default. See [maintenance](SCHEMAS.md#maintenance-opt-in-from-0140).
 
 ## 0.13.0
 

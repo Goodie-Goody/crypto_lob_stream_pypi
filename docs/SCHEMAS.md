@@ -160,20 +160,20 @@ Coverage and downtime, recorded in the data itself: the interval between a `disc
 | Field | Type | Notes |
 |---|---|---|
 | timestamp_ms | int64 | When the notice was read (Unix ms) |
-| exchange | string | `kraken`, `bybit`, `bybit_linear`, `okx` or `okx_swap`. Spot and perpetuals share one feed, so each gets every notice |
+| exchange | string | `kraken`, `okx` or `okx_swap`. OKX has one feed for both, so each gets every notice |
 | asset | string | Always `ALL` |
 | notice_id | string | The exchange's id. OKX has none, so it is made of the start time, service and title |
-| state | string | Bybit and OKX: as sent (`scheduled`, `ongoing`, `pre_open`, `completed`, `canceled`). Kraken: `scheduled`. `removed`: no longer listed |
+| state | string | OKX: `scheduled`, `ongoing` or `pre_open`. Kraken: `scheduled`. `removed`: no longer listed |
 | start_ms | int64 | Announced start |
-| end_ms | int64 (nullable) | Expected end. Bybit changes it to the real end once completed |
+| end_ms | int64 (nullable) | Expected end |
 | affects | string | What is affected, comma-separated: not every notice stops market data |
 | title, url | string | As sent; `url` can be empty |
 
-Enable with `maintenance_interval=900` / `--maintenance-interval 900` (every 15 minutes). There is one row when a notice first appears and one each time it changes, so use the last row of each `notice_id`. After a restart, notices still listed are saved again.
+Enable with `maintenance_interval=900` / `--maintenance-interval 900` (every 15 minutes). There is one row when a notice first appears and one each time it changes, so use the last row of each `notice_id`. After a restart, notices still listed are saved again, and one that went away while the recorder was stopped gets no `removed` row: once its `end_ms` has passed, take it as over.
 
 `removed` before `start_ms` means it was called off or, on OKX, moved. After `start_ms` it means it has started or finished: Kraken lists only what is coming, and OKX drops a notice once it is over.
 
-This is what the exchange announced, not what happened: use `connections` and the data itself for that. Binance and Coinbase are not covered. Bybit does not announce interruptions under 10 seconds, and unplanned outages are mostly missing.
+This is what the exchange announced, not what happened: use `connections` and the data itself for that. Only Kraken and OKX are covered: Bybit closed its feed on 17 December 2026, and Binance and Coinbase are not read. Unplanned outages are mostly missing.
 
 ## book_ticker (opt-in, from 0.10.0)
 

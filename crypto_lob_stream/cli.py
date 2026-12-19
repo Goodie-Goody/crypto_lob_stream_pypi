@@ -344,8 +344,8 @@ def _add_stream_args(p: argparse.ArgumentParser):
         default=0,
         metavar="SECONDS",
         help=(
-            "Every this many seconds, read the maintenance announced by Kraken, "
-            "Bybit and OKX and save it to a maintenance table. Off by default."
+            "Every this many seconds, read the maintenance announced by Kraken "
+            "and OKX and save it to a maintenance table. Off by default."
         ),
     )
     p.add_argument(
