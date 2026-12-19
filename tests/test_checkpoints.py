@@ -1,6 +1,7 @@
 """Full books at a regular interval (checkpoint_interval)."""
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pyarrow.parquet as pq
 import pytest
@@ -91,7 +92,7 @@ def test_timing_and_off_by_default(tmp_path, monkeypatch, caplog):
         pass
 
     clock = iter([7200 + 3000, 7200 + 3610.2, 7200 + 3 * 3600 + 11])     # the second one ran far too long
-    monkeypatch.setattr("crypto_lob_stream.streamer.time.time", lambda: next(clock))
+    monkeypatch.setattr("crypto_lob_stream.streamer.time", SimpleNamespace(time=lambda: next(clock)))
     monkeypatch.setattr("crypto_lob_stream.streamer.asyncio.sleep", sleep)
     monkeypatch.setattr(rec, "_take_checkpoint", take)
     with pytest.raises(asyncio.CancelledError):
