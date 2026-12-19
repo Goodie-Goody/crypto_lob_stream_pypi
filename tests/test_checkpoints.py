@@ -90,27 +90,42 @@ def test_timing_and_off_by_default(tmp_path, monkeypatch):
     async def take(feed):
         pass
 
-    clock = iter([7200 + 3000, 7200 + 3601.2])
+    clock = iter([7200 + 3000, 7200 + 3610.2])
     monkeypatch.setattr("crypto_lob_stream.streamer.time.time", lambda: next(clock))
     monkeypatch.setattr("crypto_lob_stream.streamer.asyncio.sleep", sleep)
     monkeypatch.setattr(rec, "_take_checkpoint", take)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(rec._checkpoint_loop(rec.feeds[0]))
-    assert waits == [601, 3600]                           # one second past the hour, once an hour
+    assert waits == [610, 3600]                           # ten seconds past the hour, once an hour
 
 
-def test_replaying_from_5_seconds_early_is_exact():
-    """The documented recipe: whatever moment the checkpoint shows, the book is right afterwards."""
+def test_the_documented_replay_is_exact():
+    """A book shown at any moment after it was asked for (10 s), replayed from the whole interval (0 s)."""
     import random
     rng = random.Random(1)
-    updates = [(t, rng.choice([99.0, 98.0, 97.0]), rng.choice([0, 1, 2, 3])) for t in range(0, 20_000, 7)]
-    for shown in (9_200, 10_000, 10_900):                 # up to 0.9 s behind or ahead of the stream
-        truth, rebuilt = BookReconstructor(), BookReconstructor()
-        for t, price, size in updates:
-            truth.apply_diff("bid", price, size)
-            if t <= shown:
-                rebuilt.apply_diff("bid", price, size)    # the checkpoint
-        for t, price, size in updates:
-            if t >= 5_000:
-                rebuilt.apply_diff("bid", price, size)
-        assert rebuilt.bids == truth.bids
+    updates = [(t, rng.choice([99.0, 98.0, 97.0]), rng.choice([0, 1, 2, 3])) for t in range(-5_000, 20_000, 7)]
+    updates = [(-5_001, 90.0, 5.0)] + updates             # 90.0 never changes again: only the checkpoint has it
+
+    def book_at(end, start=-9_999, base=()):
+        book = BookReconstructor()
+        for t, price, size in [*base, *(u for u in updates if start <= u[0] <= end)]:
+            book.apply_diff("bid", price, size)
+        return book.bids
+
+    for shown in (10_000, 10_400, 12_000):
+        checkpoint = [(shown, p, q) for p, q in book_at(shown).items()]
+        for now in (shown, shown + 1_000, 19_999):
+            assert book_at(now, start=0, base=checkpoint) == book_at(now)
+
+
+def test_a_table_that_cannot_be_written_does_not_stop_the_others(tmp_path):
+    rec = recorder(tmp_path, "kraken", "BTC/USD")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "checkpoints").write_text("a file where the folder should be")
+    level = {"timestamp_ms": 1, "exchange": "kraken", "asset": "BTC/USD", "side": "bid", "price": 1.0,
+             "quantity": 1.0, "last_update_id": 1}
+    rec._checkpoint_buffer["kraken:BTC/USD"].append(dict(level))
+    rec._depth_buffer["kraken:BTC/USD"].append(level | {"exchange_ts": 1, "first_update_id": 1})
+    rec._flush(force=True)
+    assert len(saved(tmp_path, "depth")) == 1
+    assert len(rec._checkpoint_buffer["kraken:BTC/USD"]) == 1        # kept, and tried again next time

@@ -388,7 +388,7 @@ class LOBStreamer:
                 asset = exch.socket_snapshot_asset(raw)
                 if asset in feed.assets and asset not in books:
                     books[asset] = [r | {"exchange": exch.name} for r in exch.parse_snapshot(asset, raw)]
-                    if len(books) == len(feed.assets):
+                    if len(books) == len(set(feed.assets)):
                         return
 
     async def _take_checkpoint(self, feed: _Feed, timeout: float = 30):
@@ -397,8 +397,8 @@ class LOBStreamer:
         exch, books = feed.exchange, {}
         try:
             if exch.snapshot_url(feed.assets[0]):
-                for asset in feed.assets:
-                    books[asset] = await self._get_snapshot(exch, asset)
+                books.update(zip(feed.assets, await asyncio.gather(
+                    *[self._get_snapshot(exch, a) for a in feed.assets])))
             else:
                 await asyncio.wait_for(self._socket_books(feed, books), timeout)
         except Exception as e:
@@ -411,8 +411,9 @@ class LOBStreamer:
 
     async def _checkpoint_loop(self, feed: _Feed):
         while True:
-            # one second past each whole interval, so a daily file starts with a full book
-            await asyncio.sleep(self.checkpoint_interval - (time.time() - 1) % self.checkpoint_interval)
+            # Ask 10 seconds past each whole interval. Every update that could be missing from the
+            # book was then received after the whole interval, which is where a replay starts.
+            await asyncio.sleep(self.checkpoint_interval - (time.time() - 10) % self.checkpoint_interval)
             await self._take_checkpoint(feed)
 
     # ── Gap detection ────────────────────────────────────────────────────────
@@ -718,17 +719,21 @@ class LOBStreamer:
         for batch in batches:
             buffer, key, records, schema, prefix = batch
             exchange_name, asset = key.split(":", 1)
-            if self.output == "local":
-                success = write_local(
-                    records, schema, self.output_dir, prefix,
-                    exchange_name, asset, ts_str,
-                )
-            else:
-                success = write_gcs(
-                    records, schema, self.bucket, prefix,
-                    exchange_name, asset, ts_str,
-                    fallback_dir=self.fallback_dir,
-                )
+            try:
+                if self.output == "local":
+                    success = write_local(
+                        records, schema, self.output_dir, prefix,
+                        exchange_name, asset, ts_str,
+                    )
+                else:
+                    success = write_gcs(
+                        records, schema, self.bucket, prefix,
+                        exchange_name, asset, ts_str,
+                        fallback_dir=self.fallback_dir,
+                    )
+            except Exception as e:      # one table that can't be written must not stop the others
+                logger.error(f"Writing {prefix} for {key} failed: {type(e).__name__}: {e}")
+                success = False
             if success:
                 counts[key][prefix] = len(records)
             else:
