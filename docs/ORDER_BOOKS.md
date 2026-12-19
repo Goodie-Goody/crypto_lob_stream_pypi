@@ -52,11 +52,18 @@ For exchanges with true sequence ids, the update ids give exact ordering and gap
 
 ## Starting from a checkpoint
 
-With `checkpoint_interval` set, the `checkpoints` table holds each full book once per interval. Use one when there is no recent snapshot, or to check a rebuilt book against the exchange's own.
+With `checkpoint_interval` set, the `checkpoints` table holds each full book once per interval. What you can use it for depends on the exchange.
 
-1. Load one checkpoint: the rows of one `timestamp_ms`.
-2. **Binance and Binance Futures:** the checkpoint carries the same counter as the updates, so treat it exactly like a snapshot: apply the `depth` rows with a `last_update_id` above the checkpoint's, in that order. The book is right from the first one, and you can skip the next two steps.
-3. **Other exchanges:** apply the `depth` rows received (`timestamp_ms`) from **the whole interval before it** onwards, in the order they are stored: for an hourly checkpoint taken at 14:00:10, from 14:00:00.
-4. Use the book from 10 seconds after the checkpoint's `timestamp_ms`, going by the rows' `timestamp_ms`. If you prune, start pruning only then.
+**Kraken, Bybit and OKX: use checkpoints to check your book, and start it from a snapshot.** They send a fixed number of levels, and one that drops out is not always announced. Started from a checkpoint, an order that no longer exists can stay in the book, and even become its best price later.
 
-On those other exchanges a checkpoint comes over a separate connection, so it can be a moment ahead of the recorded one or behind. The 10 seconds on each side cover that. Both times are from the recorder's clock, so a difference with the exchange's clock doesn't matter. Updates the checkpoint already holds are applied twice, which changes nothing in the end: every `quantity` is the new total size of its level. This is not proof: if the recorded connection, or the checkpoint's, ran more than 10 seconds behind, some levels can be wrong. Where you need certainty, start from a snapshot. As with a snapshot, don't rebuild across a row in `gaps` or a reconnect in `connections`.
+**Binance and Binance Futures:** a checkpoint carries the same counter as the updates, so treat it exactly like a snapshot: take the rows of one `timestamp_ms`, then apply the `depth` rows with a `last_update_id` above the checkpoint's, in that order.
+
+**Coinbase:**
+
+1. Take the rows of one `timestamp_ms`.
+2. Apply the `depth` rows received (`timestamp_ms`) from **the whole interval before it** onwards, in the order they are stored: for an hourly checkpoint taken at 14:00:10, from 14:00:00.
+3. Use the book from 10 seconds after the checkpoint's `timestamp_ms`, going by the rows' `timestamp_ms`.
+
+Coinbase's checkpoint comes over a separate connection, so it can be a moment ahead of the recorded one or behind. The 10 seconds on each side cover that, and both times are from the recorder's clock. Updates the checkpoint already holds are applied twice, which changes nothing in the end: every `quantity` is the new total size of its level. If either connection ran more than 10 seconds behind, some levels can be wrong: where you need certainty, start from a snapshot.
+
+On every exchange, stop at a row in `gaps` or a reconnect in `connections`: the book is unknown until the next snapshot or usable checkpoint. A higher `last_update_id` does not mean nothing was missed.
