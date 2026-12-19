@@ -59,7 +59,7 @@ A snapshot is captured at the start of every connection (and after reconnects), 
 
 ## checkpoints
 
-Same columns as `snapshots`. A full book saved every `checkpoint_interval` seconds, asked for 10 seconds past the whole interval, if that is set (off by default). It is fetched separately from the recording, so replay it by time, not by id: see [Starting from a checkpoint](ORDER_BOOKS.md#starting-from-a-checkpoint).
+Same columns as `snapshots`. A full book saved every `checkpoint_interval` seconds, asked for 10 seconds past the whole interval, if that is set (off by default). It is fetched separately from the recording, so how to replay it depends on the exchange: see [Starting from a checkpoint](ORDER_BOOKS.md#starting-from-a-checkpoint).
 
 ## gaps
 

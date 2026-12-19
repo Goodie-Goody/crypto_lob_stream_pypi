@@ -410,11 +410,17 @@ class LOBStreamer:
             logger.warning(f"[{exch.name}] No checkpoint this time for {missing}")
 
     async def _checkpoint_loop(self, feed: _Feed):
+        every, last = self.checkpoint_interval, None
         while True:
             # Ask 10 seconds past each whole interval. Every update that could be missing from the
             # book was then received after the whole interval, which is where a replay starts.
-            await asyncio.sleep(self.checkpoint_interval - (time.time() - 10) % self.checkpoint_interval)
+            now = time.time() - 10
+            due = now // every + 1
+            if last is not None and due > last + 1:
+                logger.warning(f"[{feed.exchange.name}] Running late: {due - last - 1:.0f} checkpoint(s) skipped")
+            await asyncio.sleep(due * every - now)
             await self._take_checkpoint(feed)
+            last = due
 
     # ── Gap detection ────────────────────────────────────────────────────────
 

@@ -76,7 +76,7 @@ def test_rest_exchange_leaves_gap_detection_alone(tmp_path, monkeypatch):
     assert [g["gap_size"] for b in rec._gap_buffer.values() for g in b] == [4]
 
 
-def test_timing_and_off_by_default(tmp_path, monkeypatch):
+def test_timing_and_off_by_default(tmp_path, monkeypatch, caplog):
     assert recorder(tmp_path, "kraken", "BTC/USD").checkpoint_interval == 0
     with pytest.raises(ValueError, match="checkpoint_interval"):
         recorder(tmp_path, "kraken", "BTC/USD", checkpoint_interval=5)
@@ -84,26 +84,28 @@ def test_timing_and_off_by_default(tmp_path, monkeypatch):
 
     async def sleep(s):
         waits.append(round(s))
-        if len(waits) == 2:
+        if len(waits) == 3:
             raise asyncio.CancelledError
 
     async def take(feed):
         pass
 
-    clock = iter([7200 + 3000, 7200 + 3610.2])
+    clock = iter([7200 + 3000, 7200 + 3610.2, 7200 + 3 * 3600 + 11])     # the second one ran far too long
     monkeypatch.setattr("crypto_lob_stream.streamer.time.time", lambda: next(clock))
     monkeypatch.setattr("crypto_lob_stream.streamer.asyncio.sleep", sleep)
     monkeypatch.setattr(rec, "_take_checkpoint", take)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(rec._checkpoint_loop(rec.feeds[0]))
-    assert waits == [610, 3600]                           # ten seconds past the hour, once an hour
+    assert waits == [610, 3600, 3599]                     # ten seconds past the hour, once an hour
+    assert [r.message for r in caplog.records if "skipped" in r.message] == ["[kraken] Running late: 1 checkpoint(s) skipped"]
 
 
-def test_the_documented_replay_is_exact():
-    """A book shown at any moment after it was asked for (10 s), replayed from the whole interval (0 s)."""
+def test_the_documented_replay():
+    """Received from the whole interval (0 s), used from 10 s after the checkpoint: right whether the
+    separate connection was ahead of the recorded one or behind."""
     import random
     rng = random.Random(1)
-    updates = [(t, rng.choice([99.0, 98.0, 97.0]), rng.choice([0, 1, 2, 3])) for t in range(-5_000, 20_000, 7)]
+    updates = [(t, rng.choice([99.0, 98.0, 97.0]), rng.choice([0, 1, 2, 3])) for t in range(-5_000, 40_000, 7)]
     updates = [(-5_001, 90.0, 5.0)] + updates             # 90.0 never changes again: only the checkpoint has it
 
     def book_at(end, start=-9_999, base=()):
@@ -112,9 +114,10 @@ def test_the_documented_replay_is_exact():
             book.apply_diff("bid", price, size)
         return book.bids
 
-    for shown in (10_000, 10_400, 12_000):
+    received = 10_400
+    for shown in (1_000, 10_000, 10_400, 20_000):         # from 9.4 s behind the recording to 9.6 s ahead
         checkpoint = [(shown, p, q) for p, q in book_at(shown).items()]
-        for now in (shown, shown + 1_000, 19_999):
+        for now in (received + 10_000, 30_000, 39_999):
             assert book_at(now, start=0, base=checkpoint) == book_at(now)
 
 

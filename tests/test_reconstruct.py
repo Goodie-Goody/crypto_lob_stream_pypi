@@ -350,6 +350,14 @@ def test_kraken_keeps_an_update_from_the_snapshots_millisecond(tmp_path):
         (100_020, 99_960, 97.0, 6.0)]) == {97.0: 6.0}
 
 
+def test_kraken_time_equal_to_ours_by_chance(tmp_path):
+    """Looks like a snapshot without its own time, but the order received gives the same book."""
+    assert _replay_kraken(tmp_path, 100_000, [
+        (99_999, 99_998, 99.0, 7.0),                # older than the snapshot: already in it
+        (100_000, 100_000, 100.0, 0.0),             # same millisecond, sent after it
+        (100_020, 100_015, 97.0, 6.0)]) == {97.0: 6.0}
+
+
 def test_kraken_snapshot_without_its_own_time(tmp_path):
     assert _replay_kraken(tmp_path, 100_000, [      # stamped by our clock instead
         (99_990, 99_940, 99.0, 7.0),
