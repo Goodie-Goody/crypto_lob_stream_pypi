@@ -62,7 +62,7 @@ With `checkpoint_interval` set, the `checkpoints` table holds each full book onc
 
 1. Take the rows of one `timestamp_ms`.
 2. Apply the `depth` rows received (`timestamp_ms`) from **the whole interval before it** onwards, in the order they are stored: for an hourly checkpoint taken at 14:00:10, from 14:00:00.
-3. Use the book from 10 seconds after the checkpoint's `timestamp_ms`, going by the rows' `timestamp_ms`.
+3. Use the book from 10 seconds after the checkpoint's `timestamp_ms`, going by the rows' `timestamp_ms`. If you prune, start only then: pruning earlier can drop a level that is still real.
 
 Coinbase's checkpoint comes over a separate connection, so it can be a moment ahead of the recorded one or behind. The 10 seconds on each side cover that, and both times are from the recorder's clock. Updates the checkpoint already holds are applied twice, which changes nothing in the end: every `quantity` is the new total size of its level. If either connection ran more than 10 seconds behind, some levels can be wrong: where you need certainty, start from a snapshot.
 
