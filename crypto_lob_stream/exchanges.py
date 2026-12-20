@@ -41,13 +41,16 @@ import hashlib
 import time
 import zlib
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
 
 def _iso_ms(text: Optional[str]) -> Optional[int]:
-    """'2026-05-11T09:00:00Z' as milliseconds."""
-    return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000) if text else None
+    """'2026-05-11T09:00:00Z' as milliseconds. Without a time zone it is read as UTC, never as local time."""
+    if not text:
+        return None
+    t = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return int((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp() * 1000)
 
 
 class Exchange(ABC):

@@ -65,10 +65,15 @@ def _publish(tmp, path):
                 os.link(tmp, path)          # fails if the name is taken, even by another process just now
             except FileExistsError:
                 raise
-            except OSError:                 # no hard links on this disk
-                if path.exists():
-                    raise FileExistsError(path)
-                os.rename(tmp, path)
+            except OSError:                 # no hard links on this disk: one writer at a time per name
+                lock = path.with_name(f".{path.name}.lock")
+                os.close(os.open(lock, os.O_CREAT | os.O_EXCL))     # also FileExistsError if taken
+                try:
+                    if path.exists():
+                        raise FileExistsError(path)
+                    os.rename(tmp, path)
+                finally:
+                    os.unlink(lock)
             return path
         except FileExistsError:
             if n == 0:

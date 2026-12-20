@@ -42,18 +42,23 @@ def test_a_failed_write_leaves_nothing(tmp_path, monkeypatch):
     assert files(tmp_path) == []
 
 
-@pytest.mark.parametrize("hard_links", [True, False])
-def test_the_same_name_twice_keeps_both(tmp_path, monkeypatch, hard_links):
-    if not hard_links:
+@pytest.fixture(params=["hard links", "no hard links"])
+def disk(request, monkeypatch):
+    """Some disks (exFAT, some network and shared folders) have no hard links."""
+    if request.param == "no hard links":
         def refuse(a, b):
             raise OSError(errno.EPERM, "not supported")
         monkeypatch.setattr(os, "link", refuse)
+
+
+def test_the_same_name_twice_keeps_both(tmp_path, disk):
     assert write(tmp_path, 1) and write(tmp_path, 2) and write(tmp_path, 3)
     assert files(tmp_path) == ["2026-12-20-120000.parquet", "2026-12-20-120000_dup1.parquet", "2026-12-20-120000_dup2.parquet"]
     assert sorted(pq.read_table(p)["x"][0].as_py() for p in tmp_path.rglob("*.parquet")) == [1, 2, 3]
 
 
-def test_many_writers_at_the_same_moment(tmp_path):
+def test_many_writers_at_the_same_moment(tmp_path, disk):
     with ThreadPoolExecutor(16) as pool:
         assert all(pool.map(lambda x: write(tmp_path, x), range(64)))
     assert sorted(pq.read_table(p)["x"][0].as_py() for p in tmp_path.rglob("*.parquet")) == list(range(64))
+    assert len(files(tmp_path)) == 64                  # nothing else left behind

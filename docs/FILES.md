@@ -65,9 +65,9 @@ Record to local disk, and copy the folder up on a timer. The recording then neve
 
 ```bash
 # Google Cloud
-*/10 * * * * gcloud storage rsync --recursive --exclude=".*[.]tmp$" /home/me/lob_data gs://my-bucket/recorder-1
+*/10 * * * * gcloud storage rsync --recursive --exclude=".*[.](tmp|lock)$" /home/me/lob_data gs://my-bucket/recorder-1
 # or Amazon S3
-*/10 * * * * aws s3 sync --exclude "*.tmp" /home/me/lob_data s3://my-bucket/recorder-1
+*/10 * * * * aws s3 sync --exclude "*.tmp" --exclude "*.lock" /home/me/lob_data s3://my-bucket/recorder-1
 ```
 
 - **Give each recorder its own folder in the bucket** (`recorder-1`, `recorder-2`). Two recorders can use the same file names, and one copy would replace the other.
