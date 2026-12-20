@@ -96,7 +96,7 @@ lob_data/{table}/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet
 | `checksums` | a checksum mismatch (Kraken) |
 | `book_ticker`, `raw` | opt-in: best bid and offer (Binance); every message as received |
 
-`timestamp_ms` is always your receive time, so it is safe to sort and join on. `exchange_ts` is the exchange's own time, and stays empty when the exchange sent none. Here is [every column explained](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/SCHEMAS.md), and how to [merge the small files, list what you have, or record to Google Cloud Storage](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FILES.md).
+`timestamp_ms` is always your receive time, so it is safe to sort and join on. `exchange_ts` is the exchange's own time, and stays empty when the exchange sent none. Here is [every column explained](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/SCHEMAS.md), and how to [merge the small files, list what you have, or copy files to the cloud](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FILES.md).
 
 ## Features and stress events
 

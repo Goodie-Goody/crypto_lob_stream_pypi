@@ -16,6 +16,13 @@ MAX_RETRY_ATTEMPTS = 3
 
 # ── Local writer ──────────────────────────────────────────────────────────────
 
+GCS_RETIRING = (
+    "Google Cloud output will be removed in crypto-lob-stream 1.0. Save locally and copy the files up instead: "
+    "https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FILES.md#copying-files-to-the-cloud. "
+    "If you need it, please say so: https://github.com/Goodie-Goody/crypto_lob_stream_pypi/issues/35"
+)
+
+
 def write_local(records, schema, output_dir, prefix, exchange, asset, ts_str):
     """Write records to a local Parquet file.
 

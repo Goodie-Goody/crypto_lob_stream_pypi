@@ -11,6 +11,7 @@ from .config import (
     save_config,
 )
 from .streamer import LOBStreamer
+from .writers import GCS_RETIRING
 
 
 def _check_path_warning():
@@ -35,6 +36,7 @@ def _check_path_warning():
 def run_setup():
     """Interactive GCS setup wizard. Saves config to ~/.crypto_lob_stream/config.json."""
     print("\ncrypto-lob-stream -- GCS Setup\n" + "-" * 34)
+    print(f"Note: {GCS_RETIRING}\n")
 
     # Bucket name
     existing_bucket = get_saved_bucket()

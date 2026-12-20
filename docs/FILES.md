@@ -59,7 +59,20 @@ write_manifest(summarize_by_day(rows), "./by_day.json")
 
 Time spans come from Parquet statistics, so building a manifest doesn't read the data itself; checksums do read each file once.
 
+## Copying files to the cloud
+
+Record to local disk, and copy the folder up on a timer. The recording then never waits for an upload, and nothing is lost if one fails: the next run copies what is missing. For example, every 10 minutes with cron (`crontab -e`):
+
+```bash
+*/10 * * * * gcloud storage rsync --recursive /home/me/lob_data gs://my-bucket/lob_data      # Google Cloud
+*/10 * * * * aws s3 sync /home/me/lob_data s3://my-bucket/lob_data                           # or Amazon S3
+```
+
+A file copied while it was still being written is copied again on the next run. Before you delete local files, check that they arrived.
+
 ## Streaming to Google Cloud Storage
+
+**This will be removed in 1.0.** Use the way above instead: direct upload has [known problems after a failed upload](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/issues/35). If you need it, please say so there.
 
 ```bash
 pip install crypto-lob-stream[gcs]

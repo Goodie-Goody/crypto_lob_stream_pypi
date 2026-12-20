@@ -3,6 +3,7 @@ import json
 import logging
 import logging.handlers
 import time
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -28,7 +29,7 @@ from .schemas import (
     SNAPSHOT_SCHEMA,
     TRADE_SCHEMA,
 )
-from .writers import retry_gcs_fallbacks, write_gcs, write_local
+from .writers import GCS_RETIRING, retry_gcs_fallbacks, write_gcs, write_local
 
 
 def _run_loop(coro):
@@ -81,7 +82,7 @@ class LOBStreamer:
         single-exchange processes -- this is purely about process count,
         not data shape.
     output : "local" or "gcs"
-        Where to write Parquet files.
+        Where to write Parquet files. "gcs" will be removed in 1.0.
     output_dir : str, optional
         Base directory for local output. Defaults to "./lob_data".
     bucket : str, optional
@@ -197,6 +198,8 @@ class LOBStreamer:
             raise ValueError("bucket is required when output='gcs'.")
         if output not in ("local", "gcs"):
             raise ValueError("output must be 'local' or 'gcs'.")
+        if output == "gcs":
+            warnings.warn(GCS_RETIRING, FutureWarning, stacklevel=2)
 
         self.feeds: List[_Feed] = []
         if exchanges:

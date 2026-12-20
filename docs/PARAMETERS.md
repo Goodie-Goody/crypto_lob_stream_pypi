@@ -7,7 +7,7 @@
 | assets | list[str] | None | Symbols for the single-exchange form; normalised per exchange. Required unless `exchanges` is given. |
 | exchange | str | `"binance"` | Single-exchange form — see [Supported exchanges](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#supported-exchanges--features) for valid values. |
 | exchanges | list[dict] | None | Multi-exchange form: `[{"exchange": ..., "assets": [...]}, ...]`. Overrides `assets`/`exchange` when given. |
-| output | str | `"local"` | `"local"` or `"gcs"` |
+| output | str | `"local"` | `"local"`, or `"gcs"` (to be removed in 1.0, see [copying files to the cloud](FILES.md#copying-files-to-the-cloud)) |
 | output_dir | str | `"./lob_data"` | Base directory for local output |
 | bucket | str | None | GCS bucket (required when output="gcs") |
 | flush_interval | int | `300` | Seconds between buffer flushes |
