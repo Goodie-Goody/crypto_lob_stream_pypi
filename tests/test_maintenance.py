@@ -46,7 +46,7 @@ def test_each_feed():
 
 def test_a_time_without_a_zone_is_utc(monkeypatch):
     from crypto_lob_stream.exchanges import _iso_ms
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    monkeypatch.setenv("TZ", "JST-9")          # nine hours ahead, needs no time zone files
     time.tzset()
     try:
         assert _iso_ms("2026-05-14T02:00:00") == _iso_ms("2026-05-14T02:00:00Z") == 1778724000000

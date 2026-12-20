@@ -1,7 +1,8 @@
 """The helper that compares feature tables must still catch real differences."""
-import polars as pl
 import pytest
-from test_features_golden import assert_same
+
+pl = pytest.importorskip("polars")
+from test_features_golden import assert_same  # noqa: E402
 
 inf, nan = float("inf"), float("nan")
 
