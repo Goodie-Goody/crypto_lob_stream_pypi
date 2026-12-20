@@ -38,6 +38,8 @@ results = audit_coverage("./lob_data/trades/binance/BTCUSDT", window_seconds=300
 print(summarize(results))
 ```
 
+Use it on tables that fill all the time, such as `trades` and `depth`. Tables with a row only when something happens (`gaps`, `connections`, `maintenance`) always look suspicious to it.
+
 `window_seconds` is the time a healthy file should cover. The wrong value flags good files:
 
 | Files | `window_seconds` |

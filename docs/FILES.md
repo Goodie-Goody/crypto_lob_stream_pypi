@@ -16,6 +16,7 @@
   open_interest/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet   # futures/perps only
   funding_settlements/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet  # binance_futures only
   connections/{exchange}/ALL/YYYY-MM-DD-HHMMSS.parquet         # every connect/disconnect
+  maintenance/{exchange}/ALL/YYYY-MM-DD-HHMMSS.parquet         # only with maintenance_interval
   book_ticker/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet     # only with book_ticker=True
   raw/{exchange}/ALL/YYYY-MM-DD-HHMMSS.parquet                 # only with keep_raw=True
 ```

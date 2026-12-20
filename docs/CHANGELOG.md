@@ -2,6 +2,10 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
 
+## 0.14.0
+
+- **New: `maintenance_interval` saves the maintenance that Kraken and OKX announce**, to a new `maintenance` table, so that a quiet period can be told apart from a missed one. One row when a notice appears and one each time it changes. Off by default. See [maintenance](SCHEMAS.md#maintenance-opt-in-from-0140).
+
 ## 0.13.0
 
 - **New: `checkpoint_interval` saves each full order book at a regular interval** (3600 = every hour), to a new `checkpoints` table. Snapshots are only taken when a connection opens or after missed updates, so a steady recording could go a day or more without one. Checkpoints are an independent book to compare a rebuilt one with, and on Binance and Coinbase also a starting point for each day (corrected on 19 December: on Kraken, Bybit and OKX, start from a snapshot). They are fetched separately (REST on Binance, a short second connection elsewhere): the recording is not interrupted, and the `snapshots` table and features are unchanged. Off by default. See [Starting from a checkpoint](ORDER_BOOKS.md#starting-from-a-checkpoint).
