@@ -5,6 +5,7 @@
 ## 0.14.0
 
 - **New: `maintenance_interval` saves the maintenance that Kraken and OKX announce**, to a new `maintenance` table, so that a quiet period can be told apart from a missed one. One row when a notice appears and one each time it changes. Off by default. See [maintenance](SCHEMAS.md#maintenance-opt-in-from-0140).
+- **Times without a time zone are read as UTC**, never as the computer's local time (Kraken and Coinbase message times, and maintenance times).
 - **Local files appear only once complete.** A copy job can no longer pick up half a file, and two recorders writing the same name at the same moment can no longer replace each other's file. File names are unchanged.
 - **Google Cloud output (`output="gcs"`) will be removed in 1.0**, and now shows a warning. It still works. Save locally and [copy the files up](FILES.md#copying-files-to-the-cloud) instead. If you need it, please say so on [#35](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/issues/35).
 
