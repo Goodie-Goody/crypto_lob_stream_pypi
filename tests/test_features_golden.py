@@ -20,6 +20,23 @@ from crypto_lob_stream.features import PAPER_EVENTS, build_features, read_featur
 GOLD = Path(__file__).parent / "data" / "features_golden"
 
 
+def assert_same(got, want):
+    """The same table. Floats may differ in the last digits: the order of a sum depends on the computer."""
+    assert got.columns == want.columns and got.height == want.height
+    for c in want.columns:
+        a, b = got[c], want[c]
+        assert a.dtype == b.dtype, c
+        if a.dtype.is_float():
+            a, b = a.fill_nan(None), b.fill_nan(None)
+        assert (a.is_null() == b.is_null()).all(), c
+        a, b = a.drop_nulls(), b.drop_nulls()
+        if a.dtype.is_float():
+            assert (a.is_infinite() == b.is_infinite()).all(), c
+            assert ((a == b) | ((a - b).abs() <= 1e-12 * b.abs().clip(1.0))).all(), c
+        else:
+            assert a.equals(b), c
+
+
 def test_features_equal_maic(tmp_path):
     src = json.loads((GOLD / "SOURCE.json").read_text())
     run_export(GOLD / "capture", tmp_path, [src["series"]], date(2025, 6, 30), date(2025, 7, 1))
@@ -28,15 +45,8 @@ def test_features_equal_maic(tmp_path):
     assert [r["status"] for r in res] == ["ok"]
     got = read_features(str(tmp_path), src["series"])
     want = pl.read_parquet(GOLD / "expected_features.parquet")
-    assert got.columns == want.columns
-    assert got.height == want.height == src["bars"]
-    for c in want.columns:
-        a, b = got[c], want[c]
-        assert a.dtype == b.dtype, c
-        if a.dtype.is_float():
-            a, b = a.fill_nan(None), b.fill_nan(None)
-        assert (a.is_null() == b.is_null()).all(), c
-        assert a.drop_nulls().equals(b.drop_nulls()), c
+    assert want.height == src["bars"]
+    assert_same(got, want)
 
 
 def test_rerun_skips_finished_months(tmp_path):

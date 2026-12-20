@@ -1,5 +1,6 @@
 """Maintenance announced by the exchanges (maintenance_interval). The messages are the examples in their documentation."""
 import asyncio
+import time
 
 import pyarrow.parquet as pq
 import pytest
@@ -41,6 +42,27 @@ def test_each_feed():
     assert (okx["state"], okx["start_ms"], okx["end_ms"]) == ("scheduled", 1672823400000, 1672823520000)
     assert okx["affects"] == "trading (some accounts)"
     assert CoinbaseExchange().maintenance_url == ""
+
+
+def test_a_time_without_a_zone_is_utc(monkeypatch):
+    from crypto_lob_stream.exchanges import _iso_ms
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        assert _iso_ms("2026-05-14T02:00:00") == _iso_ms("2026-05-14T02:00:00Z") == 1778724000000
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_nothing_planned():
+    """The answers received on 20 December 2026. Anything else without a list is still an error."""
+    assert KrakenExchange().parse_maintenance({"error": [], "result": {}}) == []
+    assert OKXExchange().parse_maintenance({"code": "0", "data": [], "msg": ""}) == []
+    with pytest.raises(KeyError):
+        KrakenExchange().parse_maintenance({"error": [], "result": {"renamed": []}})
+    with pytest.raises(KeyError):
+        KrakenExchange().parse_maintenance({"result": {}})
 
 
 def test_demo_trading_is_left_out():

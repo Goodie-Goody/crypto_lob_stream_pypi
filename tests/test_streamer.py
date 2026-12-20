@@ -11,7 +11,8 @@ def test_instantiation_local():
 
 
 def test_instantiation_gcs():
-    s = LOBStreamer(assets=["BTCUSDT"], output="gcs", bucket="test-bucket")
+    with pytest.warns(FutureWarning, match="removed in crypto-lob-stream 1.0"):
+        s = LOBStreamer(assets=["BTCUSDT"], output="gcs", bucket="test-bucket")
     assert s.bucket == "test-bucket"
 
 

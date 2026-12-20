@@ -9,6 +9,8 @@ import pytest
 pl = pytest.importorskip("polars")
 pytest.importorskip("numba")
 
+from test_features_golden import assert_same
+
 from crypto_lob_stream.export import run_export  # noqa: E402
 from crypto_lob_stream.features import build_features, read_features  # noqa: E402
 from crypto_lob_stream.features import depth_kernel as K  # noqa: E402
@@ -228,7 +230,8 @@ def _build(tmp, cap, sid, a, b, **kw):
 def test_study_columns_unchanged_and_sides_add_up(tmp_path):
     f = _build(tmp_path, GOLD / "capture", "binance.BTCUSDT", D1, D1)
     want = pl.read_parquet(GOLD / "expected_features.parquet")
-    assert f.columns[:len(want.columns)] == want.columns and f.select(want.columns).equals(want)
+    assert f.columns[:len(want.columns)] == want.columns
+    assert_same(f.select(want.columns), want)
     assert f.columns[len(want.columns):] == ["qc_book_outage_s", *columns((60, 300, 900))]
     for k in (2, 5, 10):
         d = (f[f"bid_depth_{k}bps_mean"] + f[f"ask_depth_{k}bps_mean"] - f[f"book_depth_{k}bps_mean"]).abs().max()
