@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import pyarrow as pa
@@ -29,40 +30,54 @@ def write_local(records, schema, output_dir, prefix, exchange, asset, ts_str):
     Path: {output_dir}/{prefix}/{exchange}/{asset}/{ts_str}.parquet
     Creates directories as needed.
 
-    Refuses to silently overwrite an existing file at that exact path --
-    this should never happen with a correctly unique ts_str, but "should
-    never happen" is exactly what the previous hour-only ts_str bug also
-    looked like right up until it silently destroyed most of a hundred+
-    million rows across the project's whole history. If it ever does
-    happen (clock issue, a future regression, anything), this logs loudly
-    and disambiguates instead of destroying data quietly.
+    The file appears under its name only once complete, so a copy job or a
+    reader never sees half of one. Never overwrites: if the name is taken
+    (two recorders, or a clock problem), it logs loudly and adds _dup1, _dup2...
+    An hour-only file name once silently destroyed over a hundred million rows.
     """
     if not records:
         return True
 
     out_path = Path(output_dir) / prefix / exchange / asset / f"{ts_str}.parquet"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if out_path.exists():
-        logger.error(
-            f"COLLISION: {out_path} already exists and would have been "
-            f"silently overwritten. This should never happen with a "
-            f"correctly unique ts_str -- writing to a disambiguated path "
-            f"instead so nothing is lost, but this is worth investigating."
-        )
-        n = 1
-        while out_path.exists():
-            out_path = out_path.with_name(f"{ts_str}_dup{n}.parquet")
-            n += 1
-
+    tmp = out_path.with_name(f".{ts_str}.{uuid.uuid4().hex}.tmp")
     try:
-        table = pa.Table.from_pylist(records, schema=schema)
-        pq.write_table(table, str(out_path), compression="snappy")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.Table.from_pylist(records, schema=schema), str(tmp), compression="snappy")
+        out_path = _publish(tmp, out_path)
         logger.info(f"Wrote {len(records):,} records -> {out_path}")
         return True
     except Exception as e:
         logger.error(f"Local write failed for {out_path}: {e}")
         return False
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _publish(tmp, path):
+    """Give the finished file its name, or the next free one. Returns the name used."""
+    wanted, n = path, 0
+    while True:
+        try:
+            try:
+                os.link(tmp, path)          # fails if the name is taken, even by another process just now
+            except FileExistsError:
+                raise
+            except OSError:                 # no hard links on this disk
+                if path.exists():
+                    raise FileExistsError(path)
+                os.rename(tmp, path)
+            return path
+        except FileExistsError:
+            if n == 0:
+                logger.error(
+                    f"COLLISION: {wanted} already exists. Writing next to it instead, so nothing "
+                    f"is lost, but this should not happen and is worth investigating."
+                )
+            n += 1
+            path = wanted.with_name(f"{wanted.stem}_dup{n}.parquet")
 
 
 # ── GCS writer ────────────────────────────────────────────────────────────────
