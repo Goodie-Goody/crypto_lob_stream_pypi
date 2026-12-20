@@ -61,6 +61,8 @@ def test_nothing_planned():
     assert OKXExchange().parse_maintenance({"code": "0", "data": [], "msg": ""}) == []
     with pytest.raises(KeyError):
         KrakenExchange().parse_maintenance({"error": [], "result": {"renamed": []}})
+    with pytest.raises(KeyError):
+        KrakenExchange().parse_maintenance({"result": {}})
 
 
 def test_demo_trading_is_left_out():

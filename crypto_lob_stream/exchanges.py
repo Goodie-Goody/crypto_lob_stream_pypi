@@ -849,7 +849,7 @@ class KrakenExchange(Exchange):
     maintenance_url = "https://api.kraken.com/0/public/MaintenanceSchedule"     # the next 7 days
 
     def parse_maintenance(self, raw: dict) -> List[dict]:
-        if raw.get("error"):
+        if raw["error"]:
             raise ValueError(raw["error"])
         if raw["result"] == {}:         # what it really sends when nothing is planned
             return []
