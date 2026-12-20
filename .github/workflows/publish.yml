@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.10"
       - run: pip install --require-hashes -r .github/requirements/build.txt
-      - run: python -m build
+      - run: python -m build --no-isolation   # use the pinned setuptools and wheel above
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
       - name: Create GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
