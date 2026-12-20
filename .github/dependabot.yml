@@ -1,4 +1,5 @@
-# Weekly pull requests when a GitHub action or a test dependency has a new version.
+# Weekly pull requests when a GitHub action or one of the package's dependencies has a new version.
+# The actions are pinned to exact commits; Dependabot updates those too.
 version: 2
 updates:
   - package-ecosystem: github-actions
