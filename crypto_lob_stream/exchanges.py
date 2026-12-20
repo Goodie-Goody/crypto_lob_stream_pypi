@@ -848,6 +848,8 @@ class KrakenExchange(Exchange):
     def parse_maintenance(self, raw: dict) -> List[dict]:
         if raw.get("error"):
             raise ValueError(raw["error"])
+        if raw["result"] == {}:         # what it really sends when nothing is planned
+            return []
         return [{
             "notice_id": str(e["event_id"]),
             "state":     "scheduled",

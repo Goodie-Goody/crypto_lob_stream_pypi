@@ -43,6 +43,14 @@ def test_each_feed():
     assert CoinbaseExchange().maintenance_url == ""
 
 
+def test_nothing_planned():
+    """The answers received on 20 December 2026. Anything else without a list is still an error."""
+    assert KrakenExchange().parse_maintenance({"error": [], "result": {}}) == []
+    assert OKXExchange().parse_maintenance({"code": "0", "data": [], "msg": ""}) == []
+    with pytest.raises(KeyError):
+        KrakenExchange().parse_maintenance({"error": [], "result": {"renamed": []}})
+
+
 def test_demo_trading_is_left_out():
     assert OKXExchange().parse_maintenance({"code": "0", "data": [OKX["data"][0] | {"env": "2"}]}) == []
 
