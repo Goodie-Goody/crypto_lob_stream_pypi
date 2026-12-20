@@ -16,3 +16,10 @@ updates:
     groups:
       dependencies:
         patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /.github/requirements      # the exact versions the tests and the build use
+    schedule:
+      interval: weekly
+    groups:
+      ci:
+        patterns: ["*"]
