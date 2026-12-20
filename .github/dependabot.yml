@@ -1,0 +1,12 @@
+# Weekly pull requests when a GitHub action or one of the package's dependencies has a new version.
+# The actions are pinned to exact commits; Dependabot updates those too.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly

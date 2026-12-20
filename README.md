@@ -5,6 +5,7 @@
 [![Downloads](https://static.pepy.tech/badge/crypto-lob-stream)](https://pepy.tech/projects/crypto-lob-stream)
 [![Downloads per month](https://img.shields.io/pypi/dm/crypto-lob-stream)](https://pypistats.org/packages/crypto-lob-stream)
 [![Tests](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/actions/workflows/test.yml/badge.svg)](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/actions/workflows/test.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Goodie-Goody/crypto_lob_stream_pypi/badge)](https://scorecard.dev/viewer/?uri=github.com/Goodie-Goody/crypto_lob_stream_pypi)
 [![License: MIT](https://img.shields.io/pypi/l/crypto-lob-stream)](LICENSE)
 [![Dataset on Hugging Face](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fhuggingface.co%2Fapi%2Fdatasets%2FGoooddy%2Fcrypto-lob-stream&query=%24.downloads&label=dataset%20downloads%20%2830%20days%29&logo=huggingface&color=yellow)](https://huggingface.co/datasets/Goooddy/crypto-lob-stream)
 [![GitHub stars](https://img.shields.io/github/stars/Goodie-Goody/crypto_lob_stream_pypi?style=flat)](https://github.com/Goodie-Goody/crypto_lob_stream_pypi)
