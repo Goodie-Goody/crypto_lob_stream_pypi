@@ -384,11 +384,8 @@ class CoinbaseExchange(Exchange):
         "2026-06-12T11:05:57.123456Z") into ms since epoch. Returns None
         on failure -- this is the honest exchange_ts value, never silently
         backfilled with local time."""
-        from datetime import datetime
         try:
-            iso = iso_time.replace("Z", "+00:00")
-            dt = datetime.fromisoformat(iso)
-            return int(dt.timestamp() * 1000)
+            return _iso_ms(iso_time)
         except Exception:
             return None
 
@@ -849,8 +846,8 @@ class KrakenExchange(Exchange):
     maintenance_url = "https://api.kraken.com/0/public/MaintenanceSchedule"     # the next 7 days
 
     def parse_maintenance(self, raw: dict) -> List[dict]:
-        if raw["error"]:
-            raise ValueError(raw["error"])
+        if raw["error"] != []:              # anything but an empty list is not "all fine"
+            raise ValueError(f"error field: {raw['error']!r}")
         if raw["result"] == {}:         # what it really sends when nothing is planned
             return []
         return [{
@@ -904,11 +901,8 @@ class KrakenExchange(Exchange):
         """Parse Kraken's ISO8601 message timestamp into ms since epoch.
         Returns None on failure -- this is the honest exchange_ts value,
         never silently backfilled with local time."""
-        from datetime import datetime
         try:
-            return int(datetime.fromisoformat(
-                iso_time.replace("Z", "+00:00")
-            ).timestamp() * 1000)
+            return _iso_ms(iso_time)
         except Exception:
             return None
 

@@ -50,6 +50,10 @@ def test_a_time_without_a_zone_is_utc(monkeypatch):
     time.tzset()
     try:
         assert _iso_ms("2026-05-14T02:00:00") == _iso_ms("2026-05-14T02:00:00Z") == 1778724000000
+        for exchange in (KrakenExchange(), CoinbaseExchange()):           # the message times too
+            assert exchange._parse_iso_ms("2026-05-14T02:00:00") == 1778724000000
+            assert exchange._parse_iso_ms("2026-05-14T02:00:00.123456Z") == 1778724000123
+            assert exchange._parse_iso_ms("nonsense") is None
     finally:
         monkeypatch.undo()
         time.tzset()
@@ -63,6 +67,9 @@ def test_nothing_planned():
         KrakenExchange().parse_maintenance({"error": [], "result": {"renamed": []}})
     with pytest.raises(KeyError):
         KrakenExchange().parse_maintenance({"result": {}})
+    for odd in (None, "", False, ["EService:Unavailable"]):
+        with pytest.raises(ValueError):
+            KrakenExchange().parse_maintenance({"error": odd, "result": {}})
 
 
 def test_demo_trading_is_left_out():

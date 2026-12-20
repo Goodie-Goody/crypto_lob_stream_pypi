@@ -26,13 +26,15 @@ def assert_same(got, want):
     for c in want.columns:
         a, b = got[c], want[c]
         assert a.dtype == b.dtype, c
-        if a.dtype.is_float():
-            a, b = a.fill_nan(None), b.fill_nan(None)
-        assert (a.is_null() == b.is_null()).all(), c
+        assert (a.is_null() == b.is_null()).all(), c          # null and NaN are different things
         a, b = a.drop_nulls(), b.drop_nulls()
         if a.dtype.is_float():
-            assert (a.is_infinite() == b.is_infinite()).all(), c
-            assert ((a == b) | ((a - b).abs() <= 1e-12 * b.abs().clip(1.0))).all(), c
+            assert (a.is_nan() == b.is_nan()).all(), c
+            a, b = a.filter(~a.is_nan()), b.filter(~b.is_nan())
+            inf = a.is_infinite() | b.is_infinite()
+            assert (a.filter(inf) == b.filter(inf)).all(), c   # same infinities, with the same sign
+            a, b = a.filter(~inf), b.filter(~inf)
+            assert ((a - b).abs() <= 1e-12 * b.abs().clip(1.0)).all(), c
         else:
             assert a.equals(b), c
 
