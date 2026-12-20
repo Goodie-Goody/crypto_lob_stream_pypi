@@ -13,8 +13,10 @@ permissions:
 
 jobs:
   assign:
-    # a pull request from a fork gets a read-only token, so it is left for the owner
-    if: github.event_name == 'issues' || github.event.pull_request.head.repo.full_name == github.repository
+    # Pull requests from a fork or from Dependabot get a read-only token, so they are left for the owner
+    if: >-
+      github.event_name == 'issues' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')
     runs-on: ubuntu-latest
     steps:
       - run: gh api -X POST "repos/$REPO/issues/$NUMBER/assignees" -f "assignees[]=$WHO"
