@@ -50,6 +50,7 @@ def test_a_time_without_a_zone_is_utc(monkeypatch):
     time.tzset()
     try:
         assert _iso_ms("2026-05-14T02:00:00") == _iso_ms("2026-05-14T02:00:00Z") == 1778724000000
+        assert _iso_ms("2026-05-14T11:00:00+09:00") == 1778724000000          # a given zone is kept
         for exchange in (KrakenExchange(), CoinbaseExchange()):           # the message times too
             assert exchange._parse_iso_ms("2026-05-14T02:00:00") == 1778724000000
             assert exchange._parse_iso_ms("2026-05-14T02:00:00.123456Z") == 1778724000123
