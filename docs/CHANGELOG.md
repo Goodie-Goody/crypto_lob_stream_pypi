@@ -28,12 +28,13 @@
   - Updates from before the snapshot are no longer replayed. On OKX and Bybit the replay starts at the update that links to the snapshot (its previous id is the snapshot's), so neither a sequence reset (Bybit restarting at 1) nor our clock being set back can mislead it; Kraken goes by its own times; Binance, whose REST snapshot races the stream, keeps updates received up to a minute before it, and the ids decide.
   - Files saved over a minute before the snapshot are skipped instead of read, so rebuilding the latest book of a long recording no longer reads every file since day one.
 - **Compacting (`compact`, `compact_tree`)**:
-  - Running it again adds to an existing output file instead of replacing it. With `delete_source=True`, a second run used to destroy the first run's rows.
-  - Output is written one input file at a time (not a whole month in memory) and only takes its name when complete.
+  - Running it again adds to an existing output file instead of replacing it. With `delete_source=True`, a second run used to destroy the first run's rows. Each output file records which source files it holds, so a file is never added twice (a check run before a deleting run, or a run stopped part way through deleting).
+  - Output is written one row group at a time (never a whole month in memory, including the existing output) and only takes its name when complete. Columns a file lacks are filled with nulls even where another file declares them non-nullable.
   - Kraken folders (`BTC/USD` is two folders) are no longer skipped.
+  - The source and destination must be different folders, however they are spelled (it used to be possible to delete the output).
   - Daily files (its own output, or files from the dataset) can be compacted again into months or years.
 - **Manifest:** Kraken pairs are named in full (`BTC/USD`, not `BTC`), so `BTC/USD` and `BTC/EUR` are no longer merged; a missing folder is an error, not an empty manifest; the by-day file gets the right header.
-- **Export:** a recorder that saves less often than every 20 minutes no longer loses the end of each hour; a Binance Futures snapshot arriving just after :15, :30 or :45 stays in order; and a failed re-run no longer deletes the hour it was replacing.
+- **Export:** a recorder that saves less often than every 20 minutes no longer loses the end of each hour (including `_dup` files saved in the same second); a Binance Futures snapshot arriving just after :15, :30 or :45 stays in order, even when our clock and Binance's disagree; and a failed re-run no longer deletes the hour it was replacing.
 - **Command line:** options typed before `stream` are no longer silently replaced by defaults; `--credentials` wins over `GOOGLE_APPLICATION_CREDENTIALS`, as its help says; `features --events` skips a series with nothing built instead of stopping.
 - `audit_coverage` works out time spans without loading every timestamp as a Python object.
 
