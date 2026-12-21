@@ -83,7 +83,8 @@ def _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, t):
     nb, na = st[NB], st[NA]
     if nb == 0 or na == 0:
         st[TOPOK] = 0
-        if nm > 0 and not np.isnan(mids[nm - 1, 1]):   # one side empty: no mid until both are back
+        if nm == 0 or not np.isnan(mids[nm - 1, 1]):  # one side empty: no mid until both are back
+                                                      # (also first in a replay: ends the one carried in)
             mids[nm, 0] = t
             mids[nm, 1] = np.nan
             nm += 1

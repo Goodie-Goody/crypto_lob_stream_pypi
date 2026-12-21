@@ -161,3 +161,21 @@ def test_binance_futures_snapshot_order_holds_when_our_clock_runs_ahead(tmp_path
     out = pq.read_table(next((tmp_path / "x").rglob("orderbook/**/14.parquet"))).to_pylist()
     ids = [r["final_update_id"] for r in out]
     assert ids == sorted(ids), ids                     # the snapshot (100) before the update (105)
+
+
+def test_a_file_rewritten_under_the_same_name_is_added(tmp_path):
+    raw, daily, monthly = tmp_path / "raw", tmp_path / "daily", tmp_path / "monthly"
+    _put(raw / "2026-06-01-000500.parquet", [{"x": 1}, {"x": 2}])
+    compact(str(raw), str(daily), granularity="day", delete_source=True)
+    compact(str(daily), str(monthly), granularity="month", delete_source=True)
+    _put(raw / "2026-06-01-180500.parquet", [{"x": 3}, {"x": 4}])        # the evening's files
+    compact(str(raw), str(daily), granularity="day", delete_source=True)  # a new 2026-06-01.parquet
+    compact(str(daily), str(monthly), granularity="month", delete_source=True)
+    assert pq.read_table(monthly / "2026-06.parquet").column("x").to_pylist() == [1, 2, 3, 4]
+
+
+def test_another_folders_file_of_the_same_name_is_added(tmp_path):
+    for i, d in enumerate(("s1", "s2"), 1):
+        _put(tmp_path / d / "2026-06-01-000500.parquet", [{"x": i}])
+        compact(str(tmp_path / d), str(tmp_path / "dest"), granularity="day", delete_source=True)
+    assert pq.read_table(tmp_path / "dest" / "2026-06-01.parquet").column("x").to_pylist() == [1, 2]

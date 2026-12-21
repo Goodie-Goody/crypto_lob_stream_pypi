@@ -175,3 +175,22 @@ def test_an_empty_side_ends_the_mid():
         pl.col("time").dt.replace_time_zone("UTC").dt.cast_time_unit("us"))
     _, mids = Book().replay(rows, T(1), T(4), CFG, 0)
     assert mids["mid"].to_list()[-1] is None                   # after the last bid went: no mid
+
+
+def test_an_empty_side_on_a_replays_first_message_ends_the_carried_mid():
+    T = lambda s: T0 + timedelta(seconds=s)  # noqa: E731
+    schema = {"first_update_id": pl.Int64, "prev_final_update_id": pl.Int64}
+
+    def frame(d):
+        return pl.DataFrame(d, schema_overrides=schema).with_columns(
+            pl.col("time").dt.replace_time_zone("UTC").dt.cast_time_unit("us"))
+    book = Book()
+    hour0 = frame({"time": [T(1), T(1)], "event_type": ["snapshot", "snapshot"], "side": ["bid", "ask"],
+                   "price": [99.0, 101.0], "qty": [1.0, 1.0], "first_update_id": [None, None],
+                   "final_update_id": [1, 1], "prev_final_update_id": [None, None]})
+    _, m0 = book.replay(hour0, T(1), T(3600), CFG, 0)
+    assert m0["mid"].to_list() == [100.0]
+    hour1 = frame({"time": [T(3601)], "event_type": ["update"], "side": ["bid"], "price": [99.0], "qty": [0.0],
+                   "first_update_id": [2], "final_update_id": [2], "prev_final_update_id": [None]})
+    _, m1 = book.replay(hour1, T(3601), T(7200), CFG, 0)
+    assert m1.height and m1["mid"].to_list()[-1] is None    # the next hour starts by ending last hour's mid
