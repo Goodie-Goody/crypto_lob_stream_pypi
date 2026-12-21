@@ -251,12 +251,24 @@ def reconstruct(
     # snapshot -- the anchor we replay diffs forward from. (By name, a compacted
     # "2026-06-01" sorts after "2026-06-01-180500", which may hold a later snapshot.)
     snapshot_rows = []
-    for sf in reversed(snapshot_files):
-        snapshot_rows = pq.read_table(str(sf)).to_pylist()
-        if until_ms is not None:
-            snapshot_rows = [r for r in snapshot_rows if r["timestamp_ms"] <= until_ms]
-        if snapshot_rows or until_ms is None:
-            break
+    if until_ms is None:
+        snapshot_rows = pq.read_table(str(snapshot_files[-1])).to_pylist()
+    else:
+        # The latest snapshot at or before the time (and, on Binance, the id) asked for,
+        # whichever file it is in: a compacted file can also hold later ones.
+        best = None
+        for i, sf in enumerate(snapshot_files):
+            for r in pq.read_table(str(sf)).to_pylist():
+                if r["timestamp_ms"] > until_ms:
+                    continue
+                if until_id is not None and exchange in REST_SNAPSHOT and r["last_update_id"] > until_id:
+                    continue
+                key = (r["timestamp_ms"], i, r["last_update_id"])
+                if best is None or key > best[0]:
+                    best = (key, [r])
+                elif key == best[0]:
+                    best[1].append(r)
+        snapshot_rows = best[1] if best else []
     if not snapshot_rows:
         if until_ms is not None:
             raise FileNotFoundError(f"No {exchange}/{asset} snapshot at or before {until_ms}.")
@@ -286,7 +298,6 @@ def reconstruct(
     # CHAINED: the snapshot as loaded, to start again from when a later update links to it
     base = copy.deepcopy(book) if exchange in CHAINED else None
     chain, msg, take, broken, unlinked, stepped = None, object(), False, False, False, False
-    done_reading = False
     for f in sorted(depth_dir.glob("*.parquet"), key=_name_order):
         if our_clock:
             pass                # Coinbase (and Kraken without its times): every file is read
@@ -300,11 +311,8 @@ def reconstruct(
             flushed = _flush_time_ms(f)
             if flushed is not None and flushed + 1000 + FILE_SLACK_MS <= earliest:
                 continue        # saved well before the snapshot: nothing in it can come after
-        if done_reading:
-            break               # the last file was saved well after the time asked for
-        if until_ms is not None:
-            flushed = _flush_time_ms(f)
-            done_reading = flushed is not None and flushed - 1000 - FILE_SLACK_MS > until_ms
+        if until_ms is not None and _all_after(f, until_ms):
+            continue            # every row was received after the time asked for (its stored statistics)
         rows = pq.read_table(str(f)).to_pylist()
         if until_ms is not None:
             rows = [r for r in rows if r["timestamp_ms"] <= until_ms]
@@ -410,6 +418,18 @@ def _name_order(path: Path) -> tuple:
     parts = tuple(int(x or 0) for x in m.groups()) if m else ()
     dup = _DUP.search(path.stem)
     return (parts, int(dup.group(1)) if dup else 0, path.name)
+
+
+def _all_after(path: Path, t_ms: int) -> bool:
+    """Whether every row of a file was received after ``t_ms``, by its stored statistics
+    (False when it has none)."""
+    try:
+        meta = pq.ParquetFile(str(path)).metadata
+        col = meta.schema.to_arrow_schema().get_field_index("timestamp_ms")
+        stats = [meta.row_group(g).column(col).statistics for g in range(meta.num_row_groups)] if col >= 0 else []
+        return bool(stats) and all(st is not None and st.has_min_max and st.min > t_ms for st in stats)
+    except Exception:  # noqa: BLE001 - unreadable: read it, and let that raise
+        return False
 
 
 def _newest_last(path: Path) -> tuple:

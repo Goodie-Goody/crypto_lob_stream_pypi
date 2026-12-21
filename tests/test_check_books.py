@@ -91,3 +91,56 @@ def test_no_checkpoints_is_an_error(tmp_path):
     ex, a = _binance(tmp_path)
     with pytest.raises(FileNotFoundError, match="checkpoints"):
         check_books(str(tmp_path), ex, a)
+
+
+# ── CodeRabbit on #64 ───────────────────────────────────────────────────────
+
+def test_a_locked_book_is_not_called_crossed(tmp_path):
+    ex, a = "bybit", "BTCUSDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-000000", _book(_snap(T0, 10, [(100.0, 1.0)], ex, a), ask=100.0),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01-000005",
+           _book(_snap(T0 + 5_000, 555, [(100.0, 1.0)], ex, a), ask=100.0), SNAPSHOT_SCHEMA)
+    [row] = check_books(str(tmp_path), ex, a)
+    assert row["crossed"] is False
+
+
+def test_the_command_line_counts_the_levels_really_compared(tmp_path, monkeypatch, capsys):
+    ex, a = _binance(tmp_path)
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01-000004",
+           _book(_snap(T0 + 4_000, 103, [(100.0, 1.0), (97.0, 5.0)], ex, a)), SNAPSHOT_SCHEMA)
+    monkeypatch.setattr(sys, "argv", ["crypto-lob-stream", "check-books", "--src", str(tmp_path), "--exchange", ex,
+                                      "--asset", a])
+    cli.main()
+    assert "differs, 2/3 levels" in capsys.readouterr().out
+
+
+def test_a_binance_snapshot_newer_than_the_checkpoints_id_is_not_used(tmp_path):
+    ex, a = _binance(tmp_path)
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-000020",            # a reconnect 20 s after the checkpoint
+           _book(_snap(T0 + 21_500, 200, [(50.0, 1.0)], ex, a)), SNAPSHOT_SCHEMA)
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01-000002",
+           _book(_snap(T0 + 1_500, 102, [(100.0, 1.0), (99.0, 2.0), (98.0, 3.0)], ex, a)), SNAPSHOT_SCHEMA)
+    [row] = check_books(str(tmp_path), ex, a)
+    assert row["status"] == "match" and row["snapshot_ms"] == T0
+
+
+def test_the_latest_snapshot_before_the_time_is_found_in_any_file(tmp_path):
+    ex, a = "bybit", "BTCUSDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01",                  # compacted: 00:00 and 02:00
+           _book(_snap(T0, 10, [(100.0, 1.0)], ex, a)) + _book(_snap(T0 + 7_200_000, 900, [(300.0, 1.0)], ex, a)),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-010000",
+           _book(_snap(T0 + 3_600_000, 1, [(200.0, 1.0)], ex, a), ask=201.0), SNAPSHOT_SCHEMA)
+    book = reconstruct(str(tmp_path), ex, a, until_ms=T0 + 5_400_000)
+    assert book.snapshot_ms == T0 + 3_600_000 and book.bids == {200.0: 1.0}
+
+
+def test_rows_in_a_later_named_file_are_still_read_after_a_clock_step(tmp_path):
+    ex, a = "bybit", "BTCUSDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-000000", _book(_snap(T0, 10, [(100.0, 1.0)], ex, a)),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-000500", [_diff(T0 + 1_000, 11, 99.0, 2.0, ex, a)], DEPTH_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-003000", [_diff(T0 + 2_000, 12, 98.0, 3.0, ex, a)], DEPTH_SCHEMA)
+    book = reconstruct(str(tmp_path), ex, a, until_ms=T0 + 3_000)
+    assert book.bids == {100.0: 1.0, 99.0: 2.0, 98.0: 3.0}

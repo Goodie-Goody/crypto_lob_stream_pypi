@@ -11,7 +11,8 @@ shows whether the recording can be trusted there.
     rows = check_books("./lob_data", "binance", "BTCUSDT")
 
 One row per checkpoint: whether the best bid and ask agree, how many of the top
-``levels`` levels match (price and size), and whether the rebuilt book is crossed.
+``levels`` levels per side match (price and size; ``levels_compared`` says how many
+there were), and whether the rebuilt book is crossed (best bid above best ask).
 On Binance the comparison is exact, apart from the levels in the one update
 message that spans the checkpoint's id (the checkpoint and the updates share one
 counter). Elsewhere the checkpoint comes over another connection and can be a moment
@@ -33,7 +34,7 @@ import pyarrow.parquet as pq
 from .reconstruct import REST_RACE_MS, REST_SNAPSHOT, reconstruct
 
 FIELDS = ["checkpoint_ms", "checkpoint_id", "snapshot_ms", "best_bid_match", "best_ask_match",
-          "levels", "levels_matching", "share_matching", "crossed", "status", "detail"]
+          "levels", "levels_compared", "levels_matching", "share_matching", "crossed", "status", "detail"]
 
 
 def _checkpoints(path: Path, start_ms: Optional[int], end_ms: Optional[int]) -> List[List[dict]]:
@@ -98,9 +99,10 @@ def check_books(
             snapshot_ms=getattr(book, "snapshot_ms", None),
             best_bid_match=bool(mine_b and theirs_b and mine_b[0][0] == theirs_b[0][0]),
             best_ask_match=bool(mine_a and theirs_a and mine_a[0][0] == theirs_a[0][0]),
+            levels_compared=compared,
             levels_matching=same,
             share_matching=round(same / compared, 4) if compared else None,
-            crossed=bool(mine_b and mine_a and mine_b[0][0] >= mine_a[0][0]),
+            crossed=bool(mine_b and mine_a and mine_b[0][0] > mine_a[0][0]),     # equal is locked, not crossed
             detail="; ".join(str(w.message) for w in caught) or None,
         )
         row["status"] = "match" if row["best_bid_match"] and row["best_ask_match"] and same == compared \

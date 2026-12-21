@@ -149,7 +149,7 @@ def run_check_books(args):
     for r in rows:
         if r["status"] != "match":
             print(f"  {r['checkpoint_ms']}: {r['status']}"
-                  + (f", {r['levels_matching']}/{2 * args.levels} levels" if r["status"] == "differs" else "")
+                  + (f", {r['levels_matching']}/{r['levels_compared']} levels" if r["status"] == "differs" else "")
                   + (f" ({r['detail']})" if r["detail"] else ""))
 
 
