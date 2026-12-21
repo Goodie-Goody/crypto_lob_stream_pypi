@@ -37,13 +37,13 @@
 - **Export:** a recorder that saves less often than every 20 minutes no longer loses the end of each hour (including `_dup` files saved in the same second); a Binance Futures snapshot arriving just after :15, :30 or :45 stays in order, even when our clock and Binance's disagree; and a failed re-run no longer deletes the hour it was replacing.
 - **Command line:** options typed before `stream` are no longer silently replaced by defaults; `--credentials` wins over `GOOGLE_APPLICATION_CREDENTIALS`, as its help says; `features --events` skips a series with nothing built instead of stopping.
 - `audit_coverage` works out time spans without loading every timestamp as a Python object.
-- **Extra feature columns** (`_maic/`, the study's columns, are unchanged). These change published numbers around gaps, missing hours and month boundaries only; on continuously recorded data they are the same, as the golden tests show:
+- **Extra feature columns** (`_maic/`, the study's columns, are unchanged, and the golden tests confirm those still match the study). The extra columns change around gaps, missing hours and month boundaries; on continuously recorded data they stay the same, except `trade_gap_cv_*`, which now counts the gap across every hour boundary (so it changes slightly in each hour's first window):
   - **Bybit linear liquidations** are no longer blanked in calm stretches. Whether the feed was up was judged from open interest, which Bybit only sends when it changes; it now uses funding (about once a second, same connection), and a bar with a liquidation in it always counts as known.
   - **A missing order-book hour** now shows `qc_book_outage_s` = the bar's length on Coinbase, Kraken and the three perpetual feeds (it was empty), and the month's outage total counts it.
-  - Trades are only priced against a book that can be trusted: not while it heals after a lost message, not when it is crossed, and not across a missing hour. Before, `eff_spread_bps` could show values like -6,600 bps.
+  - Trades are only priced against a book that can be trusted: not while it heals after a lost message, not when it is crossed or one side is empty, and not across a missing hour. Before, `eff_spread_bps` could show values like -6,600 bps.
   - `jump_share` no longer treats the price change across a missing hour as one 10-second return.
   - `eff_spread_bps*` and `trade_gap_cv_*` are empty where the hour's trade file is missing, like the study's trade columns.
-  - `trade_gap_cv_*` counts the gap between the last trade of one hour and the first of the next.
+  - `trade_gap_cv_*` counts the gap between the last trade of one hour and the first of the next (none is added when the next hour's first trade carries an earlier time).
   - Months continue seamlessly: the first message, mid, 10-second mids and trade gap of a month follow on from the month before, a trade stamped just after midnight no longer gives the next month a duplicate bar, and an outage just before midnight is marked.
   - A month with trades but no order books gets empty extra columns instead of stopping the build of every later month.
   - `bar_seconds` must divide 900 (it is checked up front instead of silently losing part of a bar).

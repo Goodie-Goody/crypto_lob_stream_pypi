@@ -130,3 +130,48 @@ def test_a_month_without_order_books_does_not_stop_the_next(tmp_path):
                          date(2026, 10, 31), date(2026, 11, 1), log=None)
     assert [r["ym"] for r in res] == ["2026-10", "2026-11"]
     assert res[1]["status"] == "ok", res
+
+
+def test_continuing_a_month_does_not_reread_last_months_trades(monkeypatch):
+    import types
+
+    from crypto_lob_stream.features import extra
+    asked = []
+    monkeypatch.setattr(extra, "raw_hours", lambda root, ex, table, sym, a, b, known: (asked.append((table, a)), [])[1])
+    state = types.SimpleNamespace(bids={}, asks={}, bids_t={}, asks_t={}, valid=True, last_final_id=None,
+                                  heal_until_us=-1, expected_hour=None)
+    tail = pl.DataFrame({"time": [datetime(2026, 10, 31, 23, 59, tzinfo=UTC)]})
+    with pytest.raises(FileNotFoundError):                       # no files at all: fine, we only look at what it asked for
+        extra.build_extra("r", "binance", "BTCUSDT", date(2026, 11, 1), date(2026, 11, 30), CFG, set(), state, [], tail)
+    assert ("trades", date(2026, 11, 1)) in asked and ("trades", date(2026, 10, 31)) not in asked
+
+
+def test_outages_are_looked_for_up_to_midnight_only(tmp_path, monkeypatch):
+    """Looking past midnight into a day not yet recorded made its last seconds an outage."""
+    from crypto_lob_stream.features import extended
+    ends, real = [], extended.find_outages
+    monkeypatch.setattr(extended, "find_outages", lambda files, a, b: (ends.append(b), real(files, a, b))[1])
+    _as_venue(tmp_path / "cap", "coinbase")
+    _build(tmp_path / "x", tmp_path / "cap", SERIES["coinbase"], D, D)
+    midnight = int(datetime(2025, 7, 2, tzinfo=UTC).timestamp() * 1000)
+    assert ends and all(e == midnight for e in ends)
+
+
+def test_a_next_hour_trade_stamped_before_the_previous_one_adds_no_gap():
+    t = lambda ms: datetime(2025, 7, 1, 1, 0, 0, ms * 1000, tzinfo=UTC)  # noqa: E731
+    tr = pl.DataFrame({"time": [t(50), t(200)], "price": [1.0, 1.0], "qty": [1.0, 1.0], "is_buyer_maker": [True, False]})
+    bars, _ = trade_bars(tr, pl.DataFrame({"time": [US], "mid": [1.0]}), 60, [], prev_t=t(100))
+    row = bars.row(0, named=True)
+    assert row["_ng"] == 1 and row["_dt1"] == pytest.approx(0.15) and row["_dt1"] > 0
+
+
+def test_an_empty_side_ends_the_mid():
+    T = lambda s: T0 + timedelta(seconds=s)  # noqa: E731
+    rows = pl.DataFrame({"time": [T(1), T(1), T(2)], "event_type": ["snapshot", "snapshot", "update"],
+                         "side": ["bid", "ask", "bid"], "price": [99.0, 101.0, 99.0], "qty": [1.0, 1.0, 0.0],
+                         "first_update_id": [None, None, 2], "final_update_id": [1, 1, 2],
+                         "prev_final_update_id": [None, None, None]},
+                        schema_overrides={"first_update_id": pl.Int64, "prev_final_update_id": pl.Int64}).with_columns(
+        pl.col("time").dt.replace_time_zone("UTC").dt.cast_time_unit("us"))
+    _, mids = Book().replay(rows, T(1), T(4), CFG, 0)
+    assert mids["mid"].to_list()[-1] is None                   # after the last bid went: no mid

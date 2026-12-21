@@ -83,6 +83,10 @@ def _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, t):
     nb, na = st[NB], st[NA]
     if nb == 0 or na == 0:
         st[TOPOK] = 0
+        if nm > 0 and not np.isnan(mids[nm - 1, 1]):   # one side empty: no mid until both are back
+            mids[nm, 0] = t
+            mids[nm, 1] = np.nan
+            nm += 1
         return nm
     mid = (bk[nb - 1] - ak[na - 1]) / 2.0
     # Trades are priced against these mids, so only a book that can be trusted gives one:
