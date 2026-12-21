@@ -416,3 +416,23 @@ def test_a_month_without_any_book_still_reports_its_outage(tmp_path):
         assert res[0]["status"] == "ok", res
         assert res[0]["quality"].get("book_outage_s", 0) > 0
         assert "qc_book_outage_s" in read_features(str(x), SERIES["coinbase"]).columns
+
+
+def test_a_trusted_mid_comes_back_when_healing_ends_early_in_the_next_hour():
+    T = lambda s: T0 + timedelta(seconds=s)  # noqa: E731
+    schema = {"first_update_id": pl.Int64, "prev_final_update_id": pl.Int64}
+
+    def frame(d):
+        return pl.DataFrame(d, schema_overrides=schema).with_columns(
+            pl.col("time").dt.replace_time_zone("UTC").dt.cast_time_unit("us"))
+    book = Book()
+    _, m0 = book.replay(frame({"time": [T(1), T(1), T(3590)], "event_type": ["snapshot", "snapshot", "update"],
+                               "side": ["bid", "ask", "bid"], "price": [99.0, 101.0, 98.0], "qty": [1.0, 1.0, 1.0],
+                               "first_update_id": [None, None, 5], "final_update_id": [1, 1, 5],
+                               "prev_final_update_id": [None, None, None]}), T(1), T(3601), CFG, 0)
+    assert m0["mid"].to_list()[-1] is None                           # ids jumped at 3590 s: healing until 3610 s
+    _, m1 = book.replay(frame({"time": [T(3620)], "event_type": ["update"], "side": ["bid"], "price": [97.0],
+                               "qty": [1.0], "first_update_id": [6], "final_update_id": [6],
+                               "prev_final_update_id": [None]}), T(3601), T(7201), CFG, 0)
+    at = lambda s: m1.filter(pl.col("time") < int(T(s).timestamp() * 1e6)).tail(1)["mid"]  # noqa: E731
+    assert at(3611).to_list() == [100.0]                              # back at 3610 s, before the 3620 s message
