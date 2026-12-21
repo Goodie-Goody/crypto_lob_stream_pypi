@@ -51,14 +51,13 @@ def get_saved_bucket() -> str | None:
 def apply_credentials(credentials_path: str | None = None):
     """
     Set GOOGLE_APPLICATION_CREDENTIALS from:
-      1. Explicit credentials_path argument
-      2. Saved config file
-      3. Already set environment variable (no-op)
+      1. Explicit credentials_path argument (always wins, as --credentials says)
+      2. Already set environment variable (kept as is)
+      3. Saved config file
 
     Raises FileNotFoundError if a path is found but the file doesn't exist.
     """
-    # Already set in environment -- nothing to do
-    if os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+    if not credentials_path and os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
         return
 
     path = credentials_path or get_credentials_path()

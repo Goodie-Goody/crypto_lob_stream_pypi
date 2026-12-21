@@ -14,7 +14,7 @@ import pyarrow as pa
 # exchange genuinely doesn't supply one for that message (never silently
 # backfilled with local time), and it's only added to schemas where an
 # exchange-side event time is meaningful: trades, depth, funding,
-# liquidations, and open interest. It is deliberately omitted from
+# liquidations, open interest, book ticker and funding settlements. It is deliberately omitted from
 # snapshots (REST/socket snapshots mostly carry no per-level exchange
 # time -- Binance's REST snapshot has none at all) and from gaps/
 # checksums, which are purely internal detection events with no
@@ -82,7 +82,8 @@ CHECKSUM_SCHEMA = pa.schema([
     ("received",     pa.int64()),
 ])
 
-# Futures/perps only (currently BinanceFuturesExchange's markPrice stream).
+# Futures/perps only: Binance Futures' markPrice stream, OKX swap's funding-rate
+# channel and Bybit linear's tickers.
 FUNDING_SCHEMA = pa.schema([
     ("timestamp_ms",     pa.int64()),
     ("exchange_ts",      pa.int64()),

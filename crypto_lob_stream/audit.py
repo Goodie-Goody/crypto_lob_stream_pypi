@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 
@@ -77,8 +78,10 @@ def audit_file(path: str, window_seconds: float = 3600, threshold_pct: float = 5
     if table.num_rows == 0:
         return None
 
-    ts = table.column("timestamp_ms").to_pylist()
-    span_seconds = (max(ts) - min(ts)) / 1000
+    # min and max in Arrow, not as a Python list: a compacted month can hold many
+    # millions of rows, one Python object each
+    lo_hi = pc.min_max(table.column("timestamp_ms"))
+    span_seconds = (lo_hi["max"].as_py() - lo_hi["min"].as_py()) / 1000
     coverage_pct = span_seconds / window_seconds * 100
 
     return CoverageResult(

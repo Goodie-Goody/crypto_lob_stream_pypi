@@ -20,7 +20,10 @@ want when compacting a window that straddles an upgrade. A genuine type
 conflict on a column present in both schemas still raises, as it should.
 """
 
+import logging
+import os
 import re
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Literal
@@ -28,13 +31,15 @@ from typing import Dict, List, Literal
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+logger = logging.getLogger(__name__)
+
 Granularity = Literal["day", "week", "month", "year"]
 
-# Matches the leading "YYYY-MM-DD-HH" that every filename LOBStreamer
-# writes starts with (trades/depth/gaps/checksums/funding use exactly
-# this; snapshots append minutes/seconds after it, which this pattern
-# simply ignores since it isn't anchored to the end of the string).
-_FILENAME_TS_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})-(\d{2})")
+# Matches the start of every name this package writes: flush files ("2026-06-01-000500",
+# hour and more), and files compact() wrote ("2026-06-01" for a day, "2026-06" for a month),
+# so daily files can be compacted again into months or years.
+_FILENAME_TS_RE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?:-(\d{2}))?")
+_FINEST_NEEDED = {"day": 2, "week": 2, "month": 1, "year": 0}     # 0 year, 1 month, 2 day, 3 hour
 
 
 def _bucket_key(dt: datetime, granularity: Granularity) -> str:
@@ -99,39 +104,61 @@ def compact(
     if not files:
         return {}
 
+    if granularity not in _FINEST_NEEDED:
+        _bucket_key(datetime(2000, 1, 1), granularity)      # raises the usual ValueError
     buckets: Dict[str, List[Path]] = {}
-    skipped: List[Path] = []
     for f in files:
-        m = _FILENAME_TS_RE.search(f.stem)
+        m = _FILENAME_TS_RE.match(f.stem)
         if not m:
-            skipped.append(f)
+            logger.warning(f"compact: skipped {f}, its name has no date")
             continue
-        year, month, day, hour = (int(x) for x in m.groups())
-        dt = datetime(year, month, day, hour, tzinfo=timezone.utc)
-        key = _bucket_key(dt, granularity)
-        buckets.setdefault(key, []).append(f)
+        year, month, day, hour = m.groups()
+        detail = sum(x is not None for x in (month, day, hour))
+        if detail < _FINEST_NEEDED[granularity]:
+            logger.warning(f"compact: skipped {f}, it covers more than one {granularity}")
+            continue
+        dt = datetime(int(year), int(month), int(day or 1), int(hour or 0), tzinfo=timezone.utc)
+        buckets.setdefault(_bucket_key(dt, granularity), []).append(f)
 
     summary: Dict[str, int] = {}
     for key, bucket_files in sorted(buckets.items()):
-        tables = [pq.read_table(str(f)) for f in bucket_files]
-        # promote_options="default" allows merging files whose schemas
-        # differ only by column presence -- e.g. older files captured
-        # before a field was added (exchange_ts in 0.9.0 is the first
-        # real case of this). Missing columns are filled with null rather
-        # than raising ArrowInvalid, which is what plain concat_tables()
-        # does by default. This is deliberately permissive about *added*
-        # columns; it does NOT paper over a genuine type conflict on a
-        # column both schemas share (that still raises, as it should).
-        merged = pa.concat_tables(tables, promote_options="default")
         out_path = dest / f"{key}.parquet"
-        pq.write_table(merged, str(out_path), compression="snappy")
-        summary[key] = merged.num_rows
-
+        # Running again adds to what is there instead of replacing it: with
+        # delete_source=True, replacing lost every earlier run's rows.
+        inputs = ([out_path] if out_path.exists() and out_path not in bucket_files else []) + bucket_files
+        summary[key] = _merge(inputs, out_path)
         if delete_source:
             for f in bucket_files:
-                f.unlink()
+                if f != out_path:
+                    f.unlink()
 
     return summary
+
+
+def _merge(inputs: List[Path], out_path: Path) -> int:
+    """Write inputs, in order, into out_path one file at a time (never a whole month in
+    memory), then give it its name, so an interrupted run leaves the old file whole.
+
+    Files whose columns differ only by columns added later (exchange_ts in 0.9.0, for one)
+    are merged, the missing columns filled with nulls; a real type conflict on a column both
+    have still raises, as it should."""
+    schema = pa.unify_schemas([pq.read_schema(str(f)) for f in inputs], promote_options="default")
+    tmp = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex}.tmp")
+    rows = 0
+    try:
+        with pq.ParquetWriter(str(tmp), schema, compression="snappy") as writer:
+            for f in inputs:
+                t = pq.read_table(str(f))
+                for field in schema:
+                    if field.name not in t.column_names:
+                        t = t.append_column(field, pa.nulls(t.num_rows, field.type))
+                t = t.select(schema.names).cast(schema)
+                writer.write_table(t)
+                rows += t.num_rows
+        os.replace(tmp, out_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return rows
 
 
 def compact_tree(
@@ -155,11 +182,11 @@ def compact_tree(
     if not source_root_path.is_dir():
         raise FileNotFoundError(f"source_root does not exist: {source_root}")
 
-    for leaf in sorted(source_root_path.glob("*/*/*")):
-        if not leaf.is_dir():
-            continue
-        if not any(leaf.glob("*.parquet")):
-            continue
+    # {table}/{exchange}/{asset}: Kraken's assets are two folders (BTC/USD), so look for every
+    # folder holding Parquet files at least three levels down, not exactly three.
+    leaves = {f.parent for f in source_root_path.rglob("*.parquet")
+              if len(f.parent.relative_to(source_root_path).parts) >= 3}
+    for leaf in sorted(leaves):
         rel = leaf.relative_to(source_root_path)
         dest_leaf = Path(dest_root) / rel
         results[rel.as_posix()] = compact(

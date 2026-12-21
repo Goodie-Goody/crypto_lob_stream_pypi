@@ -26,6 +26,15 @@
   - On exchanges that send only the top N levels (Kraken, Bybit, OKX), the book is cut to N after every update, as those exchanges ask. Cutting once per file let a level that fell out of view and came back in the same file reappear as a "ghost".
   - Updates received before the snapshot are no longer replayed (except Binance's, whose REST snapshot races the stream: there, up to a minute before still counts, and the ids decide). After a sequence reset (Bybit restarting at 1), old updates with big ids used to be replayed over the new book.
   - Files saved before the snapshot are skipped instead of read, so rebuilding the latest book of a long recording no longer reads every file since day one.
+- **Compacting (`compact`, `compact_tree`)**:
+  - Running it again adds to an existing output file instead of replacing it. With `delete_source=True`, a second run used to destroy the first run's rows.
+  - Output is written one input file at a time (not a whole month in memory) and only takes its name when complete.
+  - Kraken folders (`BTC/USD` is two folders) are no longer skipped.
+  - Daily files (its own output, or files from the dataset) can be compacted again into months or years.
+- **Manifest:** Kraken pairs are named in full (`BTC/USD`, not `BTC`), so `BTC/USD` and `BTC/EUR` are no longer merged; a missing folder is an error, not an empty manifest; the by-day file gets the right header.
+- **Export:** a recorder that saves less often than every 20 minutes no longer loses the end of each hour; a Binance Futures snapshot arriving just after :15, :30 or :45 stays in order; and a failed re-run no longer deletes the hour it was replacing.
+- **Command line:** options typed before `stream` are no longer silently replaced by defaults; `--credentials` wins over `GOOGLE_APPLICATION_CREDENTIALS`, as its help says; `features --events` skips a series with nothing built instead of stopping.
+- `audit_coverage` works out time spans without loading every timestamp as a Python object.
 
 ## 0.14.0
 

@@ -64,11 +64,15 @@ def _ts_range(meta) -> tuple:
 def build_manifest(root: str) -> List[Dict]:
     """One row per Parquet file under root, sorted by path."""
     root_path = Path(root)
+    if not root_path.is_dir():
+        raise FileNotFoundError(f"root does not exist: {root}")
     rows = []
     for f in sorted(root_path.rglob("*.parquet")):
         rel = f.relative_to(root_path)
         parts = rel.parts
-        table, exchange, asset = (list(parts[:3]) + [None, None, None])[:3]
+        table, exchange = (list(parts[:2]) + [None, None])[:2]
+        # the asset is every folder after the exchange: Kraken's BTC/USD is two
+        asset = "/".join(parts[2:-1]) or None
         meta = pq.ParquetFile(f).metadata
         lo, hi = _ts_range(meta)
         rows.append({
@@ -118,14 +122,15 @@ def summarize_by_day(rows: List[Dict]) -> List[Dict]:
     return out
 
 
-def write_manifest(rows: List[Dict], out_path: str) -> None:
-    """Write rows as CSV (.csv) or JSON (.json), chosen by extension."""
+def write_manifest(rows: List[Dict], out_path: str, fields: Optional[List[str]] = None) -> None:
+    """Write rows as CSV (.csv) or JSON (.json), chosen by extension. fields: the CSV
+    header to use when there are no rows (MANIFEST_FIELDS by default)."""
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.suffix.lower() == ".json":
         out.write_text(json.dumps(rows, indent=2))
         return
-    fields = list(rows[0].keys()) if rows else MANIFEST_FIELDS
+    fields = list(rows[0].keys()) if rows else (fields or MANIFEST_FIELDS)
     with open(out, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()

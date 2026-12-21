@@ -64,7 +64,8 @@ from .venues import (FEATURE_VENUES, NO_IDS, PERPS, SPOT_PAPER, canonical_series
 VENUES = {v: raw_id(v) for v in FEATURE_VENUES}
 FLUSH_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})(\d{2})(?:_dup\d+)?\.parquet$")
 DAY_NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})\.parquet$")
-LOOKAHEAD = timedelta(minutes=20)  # a flush file named T holds rows received up to T (+ under 1 s)
+LOOKAHEAD = timedelta(minutes=20)
+HOLD_MS = 15_000   # a Binance Futures REST snapshot arrives at most this long after the updates around it  # a flush file named T holds rows received up to T (+ under 1 s)
 
 DEPTH_COLS = ["timestamp_ms", "exchange_ts", "side", "price", "quantity", "first_update_id", "last_update_id"]
 SNAP_COLS = ["timestamp_ms", "side", "price", "quantity", "last_update_id"]
@@ -116,7 +117,13 @@ def _files_for(index, h0: datetime, hours: float) -> list[Path]:
     flush, daily = index
     # "h0 <=": names are cut to the second, so a file saved at 14:00:00.7 is named
     # 140000 and still holds rows received after 14:00:00.
-    out = [p for t, p in flush if h0 <= t <= h0 + timedelta(hours=hours) + LOOKAHEAD]
+    end = h0 + timedelta(hours=hours)
+    out = [p for t, p in flush if h0 <= t <= end + LOOKAHEAD]
+    # A recorder saving less often than LOOKAHEAD (flush_interval over 1200 s) puts the hour's
+    # last rows in a file named later still: the first file after the hour always holds them.
+    later = next(((t, p) for t, p in flush if t > end + LOOKAHEAD), None)
+    if later is not None and not any(end < t <= end + LOOKAHEAD for t, _ in flush):
+        out.append(later[1])
     d = h0.date()
     out += [daily[x] for x in (d - timedelta(days=1), d, d + timedelta(days=1)) if x in daily]
     return out
@@ -364,14 +371,15 @@ def export_series(src: str | Path, dest: str | Path, series: str, start: date, e
                 df.write_parquet(path, compression="zstd")
             return df.height
         import pyarrow.parquet as pq
-        writer, n, latest, part = None, 0, None, path.with_suffix(".part")
-        path.unlink(missing_ok=True)
-        for q in range(4):
-            df = book_span(h0, h0 + timedelta(minutes=15 * q), 0.25)
+        writer, n, latest, part, held = None, 0, None, path.with_suffix(".part"), None
+
+        def put(df):
+            nonlocal writer, n, latest
             if not df.height:
-                continue
+                return
             if latest is not None:                 # event time never goes back, across pieces too
                 df = df.with_columns(pl.col("event_time").clip(lower_bound=latest))
+            df = df.with_columns(pl.col("event_time").cum_max())
             latest = df["event_time"][-1]
             table = df.to_arrow()
             if writer is None:
@@ -379,9 +387,34 @@ def export_series(src: str | Path, dest: str | Path, series: str, start: date, e
                 writer = pq.ParquetWriter(part, table.schema, compression="zstd")
             writer.write_table(table)
             n += df.height
-        if writer is not None:
-            writer.close()
-            part.replace(path)
+
+        try:
+            for q in range(4):
+                df = book_span(h0, h0 + timedelta(minutes=15 * q), 0.25)
+                if venue == "binance_futures":
+                    # Its rows go in update-id order, and a REST snapshot can arrive a few seconds
+                    # after updates newer than it. Hold the last seconds of each quarter back and
+                    # sort them with the next, so a snapshot just after :15 still goes first.
+                    if held is not None and held.height:
+                        df = pl.concat([held, df], how="vertical_relaxed") if df.height else held
+                        df = df.sort([pl.col("final_update_id"), pl.col("event_type") != "snapshot"],
+                                     maintain_order=True)
+                    if q < 3 and df.height:
+                        cut = int((h0 + timedelta(minutes=15 * (q + 1))).timestamp() * 1000) - HOLD_MS
+                        held, df = df.filter(pl.col("event_time") >= cut), df.filter(pl.col("event_time") < cut)
+                    else:
+                        held = None
+                put(df)
+            if writer is not None:
+                writer.close()
+                writer = None
+                part.replace(path)              # the old file is replaced only once the new one is whole
+            else:
+                path.unlink(missing_ok=True)    # nothing this time: don't leave an old hour in place
+        finally:
+            if writer is not None:
+                writer.close()
+            part.unlink(missing_ok=True)
         return n
 
     if venue == "kraken":
