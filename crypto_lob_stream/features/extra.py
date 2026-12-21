@@ -51,6 +51,12 @@ from ._maic.timegrid import seconds_to_bars
 MIN_VALID = 0.9
 JUMP_STEP_S = 10
 TAIL_BARS = 1440                  # internal bars kept for the next month's rolling windows
+TRADE_SUMS = ("_es", "_ev", "_ng", "_dt1", "_dt2")
+EMPTY_TAIL = {"time": pl.Datetime("us", "UTC")}   # a month with no book: typed, so it reads back
+
+
+class NoBook(Exception):
+    """No order-book hour could be used for the month (not a file that failed to read)."""
 SLIPS = [f"{int(n // 1000)}k" for n in K.SIZES]
 FLOWS = ["ofi_book_l1_quote", "ofi_book_l5_quote", "ofi_book_l10_quote",
          "bid_added_quote", "bid_removed_quote", "ask_added_quote", "ask_removed_quote"]
@@ -89,7 +95,7 @@ class Book:
         us = lambda d: int(d.timestamp()) * 1_000_000  # noqa: E731
         n_out = (us(end) - us(start)) // 1_000_000
         out, ok = np.full((n_out, 7 + len(K.SAMPLES)), np.nan), np.zeros(n_out, np.bool_)
-        mids = np.zeros((n + 1, 2))
+        mids = np.zeros((2 * n + 2, 2))             # a message adds one mid, and healing ending after it one more
         ids = [rows[c].fill_null(K.NONE).cast(pl.Int64).to_numpy()
                for c in ("first_update_id", "final_update_id", "prev_final_update_id")]
         j, nm = K.replay(rows["time"].dt.epoch("us").to_numpy(), (rows["event_type"] == "snapshot").cast(pl.Int8).to_numpy(),
@@ -234,7 +240,11 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     if tail is None:
         state = None        # nothing to continue from: replay a lead-in day, like a first month
     carry = _carry_in(tail)
+    spill = None
     if tail is not None:
+        if "_carry_spill" in tail.columns:
+            spill = tail.filter(pl.col("_carry_spill")).select("time", *TRADE_SUMS)
+            tail = tail.filter(~pl.col("_carry_spill"))
         tail = tail.drop([c for c in tail.columns if c.startswith("_carry_")])
     lead = first - timedelta(days=1)
     book, expected = Book(state), None if state is None else state.expected_hour
@@ -243,7 +253,7 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     # from the same day as the books: continuing a month, the day before was done last month
     # (reading it again would wipe the state carried over from it)
     trades = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "trades", vsym, start, last, known)}
-    parts, jumps, tbars = [], [], []
+    parts, jumps, tbars = [], [], ([] if spill is None or spill.is_empty() else [spill])
     last_mid, last_grid, last_trade, trade_next = carry
     for d, h in sorted(set(books) | set(trades)):
         hs = datetime(d.year, d.month, d.day, h, tzinfo=timezone.utc)
@@ -286,20 +296,22 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
                 trade_next = hs + timedelta(hours=1)
                 tbars.append(t)
     if not parts:
-        raise FileNotFoundError(f"no raw order book for {venue} {vsym} in {start}..{last}")
+        raise NoBook(f"no raw order book for {venue} {vsym} in {start}..{last}")
     b = pl.concat(parts).unique("time", keep="first")
     jb = pl.concat(jumps).group_by("time").agg(pl.all().sum())
     b = b.join(jb, on="time", how="left")
     if tbars:
         # a bar can be split between two hour files
-        tb = pl.concat(tbars).group_by("time").agg(pl.all().sum())
+        tb = pl.concat(tbars, how="diagonal_relaxed").group_by("time").agg(pl.all().sum())
         b = b.join(tb, on="time", how="full", coalesce=True)
     else:
         b = b.with_columns([pl.lit(None, pl.Float64).alias(c) for c in ("_es", "_ev", "_ng", "_dt1", "_dt2")])
     # A trade received just before midnight can carry the exchange's time just after it, and
     # land in a bar of the next month: keep the month's bars to the month, or the next month
     # gets that bar twice.
+    # Its sums are handed to the next month instead, which adds them once to that bar.
     hi = datetime(last.year, last.month, last.day, tzinfo=timezone.utc) + timedelta(days=1)
+    spill_out = b.filter(pl.col("time") > hi).select("time", *TRADE_SUMS)
     b = b.filter(pl.col("time") <= hi)
     if tail is not None:
         lo = datetime(first.year, first.month, first.day, tzinfo=timezone.utc)
@@ -307,15 +319,19 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     b = b.sort("time").upsample("time", every=f"{bar_s}s")
     done = finish(b, bar_s, cfg.windows_s)
     return done.select("time", *columns(cfg.windows_s)), _carry_out(b.tail(TAIL_BARS), last_mid, last_grid,
-                                                                    last_trade, trade_next)
+                                                                    last_trade, trade_next, spill_out)
 
 
-def _carry_out(tail: pl.DataFrame, last_mid, last_grid, last_trade, trade_next) -> pl.DataFrame:
+def _carry_out(tail: pl.DataFrame, last_mid, last_grid, last_trade, trade_next, spill=None) -> pl.DataFrame:
     """The next month's starting point, stored with the internal bars: the last mid, the last
-    two 10-second mids and the last trade, as the month ended."""
+    two 10-second mids and the last trade, as the month ended, and the trade sums of bars
+    after the month (rows with _carry_spill set)."""
     def at(df, i, col):
         return df[col][i] if df is not None and df.height > i else None
     grid = last_grid if last_grid is not None and last_grid.height == 2 else None
+    tail = tail.with_columns(pl.lit(False).alias("_carry_spill"))
+    if spill is not None and spill.height:
+        tail = pl.concat([tail, spill.with_columns(pl.lit(True).alias("_carry_spill"))], how="diagonal_relaxed")
     return tail.with_columns(
         pl.lit(at(last_mid, 0, "time"), pl.Int64).alias("_carry_mid_t"),
         pl.lit(at(last_mid, 0, "mid"), pl.Float64).alias("_carry_mid"),

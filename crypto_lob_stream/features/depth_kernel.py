@@ -130,6 +130,22 @@ def _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, t):
 
 
 @njit(cache=True)
+def _heal_over(bk, ak, st, mids, nm, upto):
+    """Healing that ends between messages gives a trusted mid back when it ends, not at
+    the next message (a trade in between would get no mid). Only after a NaN that was
+    recorded while healing, and only if the book is still two-sided and not crossed."""
+    h = st[HEAL]
+    if h == NONE or h > upto or nm == 0 or not np.isnan(mids[nm - 1, 1]) or mids[nm - 1, 0] >= h:
+        return nm
+    nb, na = st[NB], st[NA]
+    if st[VALID] != 1 or nb == 0 or na == 0 or bk[nb - 1] >= -ak[na - 1]:
+        return nm
+    mids[nm, 0] = h
+    mids[nm, 1] = (bk[nb - 1] - ak[na - 1]) / 2.0
+    return nm + 1
+
+
+@njit(cache=True)
 def _walk(key, qty, n, notional, sign):
     """Average price of a market order worth ``notional``; nan if the book is too thin."""
     left, base = notional, 0.0
@@ -214,6 +230,8 @@ def replay(t, et, side, price, qty, first, final, prevf, bk, bq, bt, ak, aq, at,
         if not same and open_msg:
             nm = _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, st[P_T])
             open_msg = False
+        if not same:
+            nm = _heal_over(bk, ak, st, mids, nm, ti)
         while next_t <= ti and next_t < t_end:
             _sample(bk, bq, bt, ak, aq, at, st, top, acc, out, ok, j, next_t, sizes, bands, repair)
             j += 1
@@ -264,6 +282,7 @@ def replay(t, et, side, price, qty, first, final, prevf, bk, bq, bt, ak, aq, at,
                 acc[c + 1] -= d * price[i]
     if open_msg:
         nm = _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, st[P_T])
+    nm = _heal_over(bk, ak, st, mids, nm, t_end)
     while next_t < t_end:
         _sample(bk, bq, bt, ak, aq, at, st, top, acc, out, ok, j, next_t, sizes, bands, repair)
         j += 1

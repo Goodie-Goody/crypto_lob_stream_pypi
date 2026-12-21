@@ -172,7 +172,7 @@ def extra_path(data_root: str, sid: str, ym: str) -> str:
 def add_extra(job: dict, result: dict) -> dict:
     """Add the ``extra`` columns to a month that ``run_job`` just wrote. The file
     under extra_state/ is written last: without it the month is not finished."""
-    from .extra import build_extra
+    from .extra import EMPTY_TAIL, NoBook, build_extra
     t0 = time.monotonic()
     sid, ym = job["sid"], job["ym"]
     try:
@@ -192,13 +192,13 @@ def add_extra(job: dict, result: dict) -> dict:
         outages = find_outages(files, ms(lead), ms(last + timedelta(days=1)))
         try:
             cols, tail = build_extra(job["raw_root"], venue, vsym, first, last, cfg, known, state, outages, tail)
-        except FileNotFoundError as e:
+        except NoBook as e:
             # trades but no order book this month: the extra columns are empty, the month is
             # still finished, and later months go on (from a fresh lead-in, as tail is empty)
             from .extra import columns
             cols = pl.DataFrame({"time": io.read_parquet(job["out"])["time"]}).with_columns(
                 [pl.lit(None, pl.Float64).alias(c) for c in columns(cfg.windows_s)])
-            tail = pl.DataFrame()
+            tail = pl.DataFrame(schema=EMPTY_TAIL)
             result["detail"] = f"extra columns empty: {e}"
         feats = io.read_parquet(job["out"]).sort("time")
         if "qc_book_outage_s" not in feats.columns:
