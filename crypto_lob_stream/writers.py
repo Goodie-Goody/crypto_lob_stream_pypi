@@ -48,7 +48,11 @@ def write_local(records, schema, output_dir, prefix, exchange, asset, ts_str):
             out_path = _publish(tmp, out_path)
             logger.info(f"Wrote {table.num_rows:,} records -> {out_path}")
         if bad:     # only once the good rows are saved: a failed write is retried whole
-            _set_aside(bad, Path(output_dir), prefix, exchange, asset, ts_str)
+            try:
+                _set_aside(bad, Path(output_dir), prefix, exchange, asset, ts_str)
+            except Exception as e:      # the good rows are saved: retrying the batch would save them twice
+                logger.error(f"{len(bad):,} {prefix} rows for {exchange}/{asset} did not fit the schema and "
+                             f"could not be set aside either ({e}); they are lost: {bad[:3]}")
         return True
     except Exception as e:
         logger.error(f"Local write failed for {out_path}: {e}")
