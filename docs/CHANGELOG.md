@@ -47,6 +47,8 @@
   - Months continue seamlessly: the first message, mid, 10-second mids and trade gap of a month follow on from the month before, a trade stamped just after midnight no longer gives the next month a duplicate bar (it is counted once, in the next month's first bar), and an outage just before midnight is marked.
   - A month with trades but no order books gets empty extra columns instead of stopping the build of every later month. A raw file that fails to read is reported as an error, not as a month without books.
   - `bar_seconds` must divide 900 (it is checked up front instead of silently losing part of a bar).
+  - **Outages no longer blank book numbers with hindsight.** A silence is only known to be an outage afterwards, so blanking all of it let a later reconnect show up in earlier rows. Book numbers and trade mids are now blanked only once a silence has lasted a minute, as a live system would know. `qc_book_outage_s` still counts the whole outage, and is documented as a quality check, not a model input. This changes the extra columns and, outside the three study venues, the book columns during outages.
+  - **New column `book_age_s`:** seconds since the last order-book message, known at the time, to tell a model that a feed has gone quiet.
 
 ## 0.14.0
 

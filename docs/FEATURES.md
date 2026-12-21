@@ -42,7 +42,7 @@ The same code computes the same columns everywhere, so a column means the same t
 | `kraken` | Levels pushed out of the recorded depth are removed from the book (Kraken doesn't announce them) |
 | `coinbase`, `kraken` | There are no sequence ids, so a disconnect can't be seen in the updates. It is recognised from the silence before a fresh snapshot (3+ s), or any silence of a minute or more |
 
-Every series also has `qc_book_outage_s`, the seconds of the minute lost to such an outage. Outside the three study venues those seconds give no book numbers; the study's own columns keep MAIC's rules. Trade columns are not blanked for outages shorter than an hour, so check it before reading a zero-trade minute as calm.
+Every series also has `qc_book_outage_s`, the seconds of the minute lost to such an outage. It is for checking data quality, **not a model input**: an outage is only known afterwards (from how long the silence lasted, or the snapshot after it), so this column uses data from after the minute. Book numbers are blanked only from the moment the outage was known at the time, once the silence had lasted a minute; before that they keep the last book, as a live system would see it. Outside the three study venues those seconds give no book numbers; the study's own columns keep MAIC's rules. Trade columns are not blanked for outages shorter than an hour, so check it before reading a zero-trade minute as calm.
 
 **Some books are shallow.** A depth band is left empty when the recorded levels don't reach it (see `qc_book_depth_2bps_coverage`). On 13 Dec 2026, BTC depth within 2 bps could be measured in 74% of seconds on Kraken (25 levels) and in under 1% on Bybit perpetuals (50 levels, one price tick apart), and in all of them on Binance, OKX and Coinbase. Stress events use 2-bp depth, so they are not usable for `bybit_linear.BTCUSDT`. From 0.12.0 the recorder takes 100 levels on Kraken and 200 on Bybit perpetuals, which should reach 2 bps; older captures stay shallow, and the package tells which is which from each snapshot. The columns built from the best 1, 5 and 10 levels work everywhere.
 
@@ -73,6 +73,7 @@ After MAIC's columns, every exchange gets these. `{w}` is 60, 300 and 900; "quot
 | `mid_open`, `mid_high`, `mid_low`, `mid_ret_{w}s` | mid price within the minute, and its log change |
 | `jump_share_{300,900}s` | share of price variance that came in jumps (bipower variation on 10-second returns) |
 | `trade_gap_cv_{w}s` | burstiness of trading: about 1 when trades arrive at random, higher in bursts |
+| `book_age_s` | seconds since the last order-book message before the minute ended. Known at the time, so unlike `qc_book_outage_s` a model may use it to see a feed going quiet |
 
 **Two different OFIs.** MAIC's `OFI_{w}s` is the imbalance of *trades*. `ofi_book_*` is the imbalance of changes in the *order book*, which is what most papers call OFI.
 
