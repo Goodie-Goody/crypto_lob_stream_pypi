@@ -111,7 +111,7 @@ def test_the_documented_replay():
 
     def book_at(end, start=-9_999, base=()):
         book = BookReconstructor()
-        for t, price, size in [*base, *(u for u in updates if start <= u[0] <= end)]:
+        for _t, price, size in [*base, *(u for u in updates if start <= u[0] <= end)]:
             book.apply_diff("bid", price, size)
         return book.bids
 

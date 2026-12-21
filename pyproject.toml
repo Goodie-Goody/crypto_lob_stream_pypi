@@ -74,3 +74,16 @@ Issues = "https://github.com/Goodie-Goody/crypto_lob_stream_pypi/issues"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["crypto_lob_stream*"]
+[tool.ruff]
+line-length = 120
+# The study's code is copied as is and must stay unchanged.
+extend-exclude = ["crypto_lob_stream/features/_maic"]
+force-exclude = true   # even when a file inside it is named directly
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# tests and tools set up paths or fixtures before importing, and keep tiny fixtures on one line
+"tests/*" = ["E402", "E702"]
+"tools/*" = ["E402", "E702"]

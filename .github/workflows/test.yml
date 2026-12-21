@@ -22,4 +22,5 @@ jobs:
       # exact versions with checksums, build tools included, kept current by Dependabot (.github/requirements)
       - run: pip install --require-hashes -r .github/requirements/tests.txt
       - run: pip install --no-deps --no-build-isolation -e .
-      - run: pytest tests/ -v
+      - run: ruff check .              # lint: mistakes such as unused or shadowed names
+      - run: pytest tests/ -v -W error::SyntaxWarning

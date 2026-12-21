@@ -114,7 +114,7 @@ def second_bars(sec: pl.DataFrame, bar_s: int) -> pl.DataFrame:
     aggs = [share.alias("_ok"), v("mid").first().alias("mid_open"), v("mid").max().alias("mid_high"),
             v("mid").min().alias("mid_low"), v("mid").last().alias("_mid"),
             v("micro_bps").mean().alias("microprice_dev_bps_mean"), v("micro_bps").last().alias("microprice_dev_bps_last")]
-    aggs += [pl.when(share >= MIN_VALID).then(v(a).sum()).alias(b) for a, b in zip(K.SUMS, FLOWS)]
+    aggs += [pl.when(share >= MIN_VALID).then(v(a).sum()).alias(b) for a, b in zip(K.SUMS, FLOWS, strict=False)]
     for k in K.LEVELS:
         aggs += [v(f"imb_{k}").mean().alias(f"imb_l{k}_mean"), v(f"imb_{k}").drop_nulls().last().alias(f"imb_l{k}_last"),
                  v(f"size_{k}").mean().alias(f"_size_{k}")]
@@ -148,7 +148,8 @@ def trade_bars(tr: pl.DataFrame, mids: pl.DataFrame, bar_s: int, outages: list) 
     # strictly before the trade: a book message stamped the same instant may already show it
     j = tr.join_asof(mids.select((pl.col("time") + 1).alias("_us"), "mid").sort("_us"), on="_us", strategy="backward")
     if outages:
-        a = np.array([x[0] for x in outages]); b = np.array([x[1] for x in outages])
+        a = np.array([x[0] for x in outages])
+        b = np.array([x[1] for x in outages])
         ms = j["_us"].to_numpy() // 1000
         i = np.searchsorted(a, ms, side="right") - 1
         j = j.with_columns(pl.when(pl.Series((i < 0) | (ms > b[np.maximum(i, 0)]))).then(pl.col("mid")).alias("mid"))
@@ -170,7 +171,7 @@ def finish(b: pl.DataFrame, bar_s: int, windows_s) -> pl.DataFrame:
     ex = []
     for w in windows_s:
         n = seconds_to_bars(w, bar_s)
-        s = lambda c: pl.col(c).fill_null(0).rolling_sum(window_size=n).clip(lower_bound=0)  # noqa: E731
+        s = lambda c, n=n: pl.col(c).fill_null(0).rolling_sum(window_size=n).clip(lower_bound=0)  # noqa: E731
         for i, k in enumerate(K.LEVELS):
             ex.append((pl.col(FLOWS[i]).rolling_sum(window_size=n) / pl.col(f"_size_{k}").rolling_mean(window_size=n))
                       .alias(f"ofi_book_l{k}_{w}s"))
@@ -215,7 +216,7 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     start = first if state is not None else lead
     books = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "orderbook", vsym, start, last, known)}
     trades = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "trades", vsym, lead, last, known)}
-    parts, jumps, tbars, last_mid, last_trade, last_grid = [], [], [], None, None, None
+    parts, jumps, tbars, last_mid, last_grid = [], [], [], None, None
     for d, h in sorted(set(books) | set(trades)):
         hs = datetime(d.year, d.month, d.day, h, tzinfo=timezone.utc)
         mids = [] if last_mid is None else [last_mid]

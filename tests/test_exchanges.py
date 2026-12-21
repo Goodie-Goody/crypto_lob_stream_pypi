@@ -204,7 +204,6 @@ def test_coinbase_ignores_control_messages():
 
 # ── OKX ─────────────────────────────────────────────────────────────────────
 
-from crypto_lob_stream.exchanges import OKXExchange
 
 
 def test_okx_in_registry():
@@ -320,7 +319,6 @@ def test_binance_not_socket_snapshot():
 
 # ── Kraken ──────────────────────────────────────────────────────────────────
 
-from crypto_lob_stream.exchanges import KrakenExchange
 
 
 def test_kraken_in_registry():
@@ -413,7 +411,6 @@ def test_kraken_parse_snapshot():
 
 # ── Bybit ───────────────────────────────────────────────────────────────────
 
-from crypto_lob_stream.exchanges import BybitExchange
 
 
 def test_bybit_in_registry():
@@ -542,7 +539,6 @@ def test_bybit_trade_id_int_passthrough():
 
 # ── Binance Futures (perpetuals) ─────────────────────────────────────────────
 
-from crypto_lob_stream.exchanges import BinanceFuturesExchange
 
 
 def test_binance_futures_in_registry():
@@ -765,7 +761,6 @@ def test_bybit_okx_have_sequence_ids_true():
 
 # ── OKX swap (perpetual futures) ────────────────────────────────────────────
 
-from crypto_lob_stream.exchanges import OKXSwapExchange, BybitLinearExchange
 
 
 def test_okx_swap_in_registry():

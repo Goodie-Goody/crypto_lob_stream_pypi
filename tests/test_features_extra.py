@@ -81,7 +81,7 @@ def _reference(rows, seconds):
     def sample():
         tb, ta = top()
         mid = (tb[0][0] + ta[0][0]) / 2
-        d = dict(zip(K.SUMS, acc), mid=mid)
+        d = dict(zip(K.SUMS, acc, strict=False), mid=mid)
         (pb, qb), (pa, qa) = tb[0], ta[0]
         d["micro_bps"] = ((qb * pa + qa * pb) / (qa + qb) - mid) / mid * 1e4
         for k in (1, 5, 10):
@@ -155,7 +155,7 @@ def test_samples_match_a_plain_python_book(pieces):
         sec, _ = book.replay(x, lo + timedelta(seconds=1), hi + timedelta(seconds=1), CFG, 0)
         got += sec.to_dicts()
     assert len(got) == len(want) == 600
-    for i, (g, w) in enumerate(zip(got, want)):
+    for i, (g, w) in enumerate(zip(got, want, strict=False)):
         assert g["ok"]
         for c, v in w.items():
             assert _close(g[c], v), (i, c, g[c], v)
@@ -175,12 +175,12 @@ def test_same_book_as_maic_replay(seed, gaps, phantom):
     for mine, theirs in (("mid", "mid"), ("bid_2", "bid_2"), ("ask_5", "ask_5"), ("bid_10", "bid_10"), ("ask_10", "ask_10")):
         x = sec.with_columns(pl.when("ok").then(mine).alias(mine))[mine].to_list()
         y = ph[theirs].fill_nan(None).to_list()
-        assert all(_close(p, q) for p, q in zip(x, y)), mine
+        assert all(_close(p, q) for p, q in zip(x, y, strict=False)), mine
     # and it resumes from MAIC's saved state
     half = T0 + timedelta(seconds=300)
     _, s1 = maic_replay(rows.filter(pl.col("time") < half), 1.0, start=a, end=half + timedelta(seconds=1), heal_seconds=20, repair=True)
     rest, _ = Book(s1).replay(rows.filter(pl.col("time") >= half), half + timedelta(seconds=1), b, CFG, 0)
-    assert all(_close(p, q) for p, q in zip(rest["bid_10"], sec["bid_10"][300:]))
+    assert all(_close(p, q) for p, q in zip(rest["bid_10"], sec["bid_10"][300:], strict=False))
 
 
 def test_trade_and_jump_formulas():
@@ -198,14 +198,14 @@ def test_trade_and_jump_formulas():
     end = US + 300_000_000
     win = b.filter(pl.col("time").dt.epoch("us") <= end)
     num = den = 0.0
-    for r, u in zip(tr.iter_rows(named=True), us):
+    for r, u in zip(tr.iter_rows(named=True), us, strict=False):
         if u < end:
             m = [v for x, v in mids if x < u][-1]     # the mid strictly before the trade
             num += 2 * (-1 if r["is_buyer_maker"] else 1) * (r["price"] - m) / m * 1e4 * r["price"] * r["qty"]
             den += r["price"] * r["qty"]
     assert win["_es"].sum() / win["_ev"].sum() == pytest.approx(num / den)
     seen = sorted({u for u in us if u < end})
-    gaps = [(y - x) / 1e6 for x, y in zip(seen, seen[1:])]
+    gaps = [(y - x) / 1e6 for x, y in zip(seen, seen[1:], strict=False)]
     grid = pl.DataFrame({"time": [T0 + timedelta(seconds=10 * i) for i in range(91)],
                          "mid": [100 * math.exp(0.0001 * ((i * 7) % 5) + (0.02 if i > 45 else 0)) for i in range(91)]})
     jb = jump_bars(grid, 60)
@@ -215,8 +215,8 @@ def test_trade_and_jump_formulas():
                                         "ofi_book_l5_quote", "ofi_book_l10_quote")])
     f = finish(base, 60, (300, 900))
     assert f["trade_gap_cv_300s"][4] == pytest.approx(pstdev(gaps) / mean(gaps))
-    r = [math.log(y / x) for x, y in zip(grid["mid"], grid["mid"][1:])]
-    bv = math.pi / 2 * sum(abs(x * y) for x, y in zip(r, r[1:]))
+    r = [math.log(y / x) for x, y in zip(grid["mid"], grid["mid"][1:], strict=False)]
+    bv = math.pi / 2 * sum(abs(x * y) for x, y in zip(r, r[1:], strict=False))
     assert f["jump_share_900s"][14] == pytest.approx(1 - bv / sum(x * x for x in r)) and f["jump_share_900s"][14] > 0.9
 
 

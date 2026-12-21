@@ -125,11 +125,11 @@ def write_gcs(records, schema, bucket_name, prefix, exchange, asset, ts_str, fal
     # Lazy import -- users who use local output only don't need google-cloud-storage
     try:
         from google.cloud import storage as gcs
-    except ImportError:
+    except ImportError as e:
         raise ImportError(
             "google-cloud-storage is required for GCS output. "
             "Install it with: pip install crypto-lob-stream[gcs]"
-        )
+        ) from e
 
     def _is_precondition_failure(exc) -> bool:
         # google-cloud-storage raises google.api_core.exceptions.PreconditionFailed

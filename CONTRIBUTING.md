@@ -12,12 +12,12 @@ Security problems go privately instead: see [SECURITY.md](SECURITY.md).
 ## Making a change
 
 1. Fork the repo and make a branch from `main`.
-2. Install it with the tests: `pip install -e ".[all]" pytest`
+2. Install it with the tests: `pip install -e ".[all]" pytest ruff`
 3. Make the change, with tests. A bug fix needs a test that fails without it.
-4. Run `pytest tests/` and make sure everything passes.
+4. Run `ruff check .` and `pytest tests/`, and make sure both pass.
 5. Open a pull request and fill in the checklist in the template.
 
-Every pull request is checked by the tests (Python 3.10 and 3.12), CodeQL and a review before it is merged.
+Every pull request is checked by the linter (ruff), the tests (Python 3.10 and 3.12), CodeQL and a review before it is merged.
 
 ## What a change needs
 

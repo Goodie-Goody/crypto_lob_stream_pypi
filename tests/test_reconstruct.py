@@ -12,7 +12,6 @@ mechanical behavior (snapshot loading, file I/O via reconstruct(), the
 DEFAULT_MAX_DEPTH table).
 """
 
-import json
 import warnings
 from pathlib import Path
 
