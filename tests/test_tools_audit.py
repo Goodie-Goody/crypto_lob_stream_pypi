@@ -89,3 +89,75 @@ def test_stream_flags_before_the_subcommand_are_kept(monkeypatch):
         cli.main()
     ns = got.value.args[0]
     assert ns.verify_checksums is True and ns.output_dir == "/custom" and ns.assets == "BTC/USD"
+
+
+def test_a_check_run_then_a_deleting_run_does_not_duplicate(tmp_path):
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _put(src / "2026-06-01-000500.parquet", [{"x": 1}, {"x": 2}])
+    compact(str(src), str(dest), granularity="day")                       # look first...
+    compact(str(src), str(dest), granularity="day", delete_source=True)   # ...then for real
+    compact(str(src), str(dest), granularity="day")                       # and once more, for luck
+    assert pq.read_table(dest / "2026-06-01.parquet").column("x").to_pylist() == [1, 2]
+    assert not list(src.glob("*.parquet"))
+
+
+def test_the_same_folder_by_another_name_is_refused(tmp_path, monkeypatch):
+    d = tmp_path / "same"
+    _put(d / "2026-06-01-000500.parquet", [{"x": 1}])
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError):
+        compact("same", str(d), granularity="month", delete_source=True)
+    assert len(list(d.glob("*.parquet"))) == 1
+
+
+def test_compacted_files_are_read_a_row_group_at_a_time(tmp_path, monkeypatch):
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _put(src / "2026-06-01-000500.parquet", [{"x": 1}])
+    compact(str(src), str(dest), granularity="month", delete_source=True)
+    _put(src / "2026-06-16-000500.parquet", [{"x": 2}])
+    monkeypatch.setattr(pq, "read_table", lambda *a, **k: (_ for _ in ()).throw(AssertionError("whole file read")))
+    compact(str(src), str(dest), granularity="month", delete_source=True)
+    monkeypatch.undo()
+    assert pq.read_table(dest / "2026-06.parquet").column("x").to_pylist() == [1, 2]
+
+
+def test_a_non_nullable_column_added_later_still_merges(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    pq.write_table(pa.table({"x": [1]}), src / "2026-06-01-000500.parquet")
+    strict = pa.schema([pa.field("x", pa.int64()), pa.field("y", pa.int64(), nullable=False)])
+    pq.write_table(pa.table({"x": [2], "y": [99]}, schema=strict), src / "2026-06-01-001000.parquet")
+    compact(str(src), str(tmp_path / "dest"), granularity="day")
+    assert pq.read_table(tmp_path / "dest" / "2026-06-01.parquet").column("y").to_pylist() == [None, 99]
+
+
+def test_export_keeps_dup_files_saved_with_the_hours_last_file(tmp_path):
+    _put(tmp_path / "2026-12-20-152500.parquet", [{"timestamp_ms": 1}])
+    _put(tmp_path / "2026-12-20-152500_dup1.parquet", [{"timestamp_ms": 2}])
+    files = _files_for(_index(tmp_path), datetime(2026, 12, 20, 14, tzinfo=timezone.utc), 1)
+    assert sorted(p.name for p in files) == ["2026-12-20-152500.parquet", "2026-12-20-152500_dup1.parquet"]
+
+
+def test_binance_futures_snapshot_order_holds_when_our_clock_runs_ahead(tmp_path):
+    from crypto_lob_stream.export import run_export
+    from crypto_lob_stream.schemas import DEPTH_SCHEMA, SNAPSHOT_SCHEMA
+    ms = lambda h, m, s: int(datetime(2025, 7, 1, h, m, s, tzinfo=timezone.utc).timestamp() * 1000)  # noqa: E731
+    cap = tmp_path / "cap"
+    base = {"exchange": "binance_futures", "asset": "BTCUSDT", "side": "bid", "price": 100.0, "quantity": 1.0}
+    snaps = [{**base, "timestamp_ms": ms(14, 0, 1), "last_update_id": 50},
+             {**base, "timestamp_ms": ms(14, 15, 1), "last_update_id": 100}]       # REST resync just after :15
+    depth = [{**base, "timestamp_ms": ms(14, 0, 2), "exchange_ts": ms(14, 0, 2), "first_update_id": 50,
+              "last_update_id": 51},
+             # received at 14:14:58 by our clock, which runs 16 s ahead of Binance's
+             {**base, "timestamp_ms": ms(14, 14, 58), "exchange_ts": ms(14, 14, 42), "first_update_id": 104,
+              "last_update_id": 105},
+             {**base, "timestamp_ms": ms(14, 15, 2), "exchange_ts": ms(14, 14, 46), "first_update_id": 105,
+              "last_update_id": 106}]
+    for table, rows, schema in (("snapshots", snaps, SNAPSHOT_SCHEMA), ("depth", depth, DEPTH_SCHEMA)):
+        p = cap / table / "binance_futures" / "BTCUSDT" / "2025-07-01.parquet"
+        p.parent.mkdir(parents=True)
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), p)
+    run_export(cap, tmp_path / "x", ["binance_futures.BTCUSDT"], datetime(2025, 7, 1).date(), datetime(2025, 7, 1).date())
+    out = pq.read_table(next((tmp_path / "x").rglob("orderbook/**/14.parquet"))).to_pylist()
+    ids = [r["final_update_id"] for r in out]
+    assert ids == sorted(ids), ids                     # the snapshot (100) before the update (105)
