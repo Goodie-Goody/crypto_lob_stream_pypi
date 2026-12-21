@@ -38,6 +38,8 @@ comment at the top of schemas.py for the full rationale.
 """
 
 import hashlib
+from decimal import Decimal
+import re
 import time
 import zlib
 from abc import ABC, abstractmethod
@@ -49,7 +51,9 @@ def _iso_ms(text: Optional[str]) -> Optional[int]:
     """'2026-05-11T09:00:00Z' as milliseconds. Without a time zone it is read as UTC, never as local time."""
     if not text:
         return None
-    t = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    # Python 3.10 only reads 3 or 6 decimal places ("…:00.12Z" fails there), so pad or cut to 6.
+    text = re.sub(r"(\.\d+)", lambda m: (m.group(1) + "000000")[:7], text.replace("Z", "+00:00"), count=1)
+    t = datetime.fromisoformat(text)
     return int((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp() * 1000)
 
 
@@ -361,9 +365,12 @@ class CoinbaseExchange(Exchange):
       - The `matches` channel provides trades.
 
     Because Coinbase delivers its own snapshot over the socket, snapshot_url
-    returns "" and the snapshot is captured from the first level2 `snapshot`
-    message instead. last_update_id / first_update_id are set to the message
-    timestamp in milliseconds, giving a monotonic ordering key.
+    returns "" and each level2 `snapshot` message is stored instead (one per
+    connection, or a new one if Coinbase resends it). Snapshots are stamped
+    with our receive time; l2update first/last_update_id are Coinbase's message
+    time in milliseconds (our receive time if it can't be read), an ordering
+    aid only: Coinbase gives no sequence numbers, so it is not guaranteed to
+    only increase.
     """
 
     name = "coinbase"
@@ -372,6 +379,9 @@ class CoinbaseExchange(Exchange):
     # are both set to the message timestamp (see parse_message). Gap
     # detection against that would be meaningless, so it's disabled here.
     has_sequence_ids = False
+
+    def __init__(self):
+        self._last_trade_id: dict = {}      # asset -> newest trade id seen, to tell a missed last_match from a repeat
 
     # Coinbase level2 snapshots for liquid pairs exceed the 1 MB default.
     # Allow up to 16 MB frames.
@@ -429,6 +439,18 @@ class CoinbaseExchange(Exchange):
             asset = raw.get("product_id", "").upper()
             if not asset or "price" not in raw or "size" not in raw:
                 return []
+            trade_id = int(raw.get("trade_id", 0))
+            if msg_type == "last_match":
+                # Sent once on every subscribe: the latest trade, which happened before we
+                # connected. Saved only if it is newer than the last trade we have (a trade
+                # missed while reconnecting); otherwise it would be a duplicate, or a trade
+                # from before the recording started.
+                seen = self._last_trade_id.get(asset)
+                if seen is None or trade_id <= seen:
+                    if seen is None:
+                        self._last_trade_id[asset] = trade_id
+                    return []
+            self._last_trade_id[asset] = max(trade_id, self._last_trade_id.get(asset, trade_id))
             # Coinbase "side" is the maker side; buyer_maker is True when the
             # maker was the buyer, i.e. an incoming sell matched a resting buy.
             buyer_maker = (raw.get("side") == "buy")
@@ -437,7 +459,7 @@ class CoinbaseExchange(Exchange):
                 "asset":        asset,
                 "timestamp_ms": local_ts,
                 "exchange_ts":  self._parse_iso_ms(raw.get("time", "")),
-                "trade_id":     int(raw.get("trade_id", 0)),
+                "trade_id":     trade_id,
                 "price":        float(raw["price"]),
                 "quantity":     float(raw["size"]),
                 "buyer_maker":  buyer_maker,
@@ -446,6 +468,8 @@ class CoinbaseExchange(Exchange):
         # Incremental depth updates
         if msg_type == "l2update":
             asset = raw.get("product_id", "").upper()
+            if not asset:
+                return []
             exch_ts = self._parse_iso_ms(raw.get("time", ""))
             order_ts = self._ordering_ts(raw.get("time", ""), local_ts)
             out = []
@@ -454,6 +478,8 @@ class CoinbaseExchange(Exchange):
                 if len(change) != 3:
                     continue
                 side_raw, price, size = change
+                if side_raw not in ("buy", "sell"):
+                    continue
                 side = "bid" if side_raw == "buy" else "ask"
                 out.append({
                     "type":            "depth",
@@ -541,7 +567,7 @@ class OKXExchange(Exchange):
             # OKX gives no id. A notice moved to another time therefore counts as a new one.
             "notice_id": f"{n['begin']}-{n.get('serviceType')}-{n.get('title')}",
             "state":     n["state"],
-            "start_ms":  int(n["begin"]),
+            "start_ms":  int(n["begin"]) if n.get("begin") else None,     # "" when not yet known
             "end_ms":    int(n["end"]) if n.get("end") else None,
             "affects":   self._SERVICES.get(str(n.get("serviceType")), str(n.get("serviceType"))),
             "title":     n.get("title"),
@@ -612,7 +638,7 @@ class OKXExchange(Exchange):
                 return []  # handled by the snapshot path
             out = []
             for book in data:
-                exch_ts = int(book["ts"]) if "ts" in book else None
+                exch_ts = int(book["ts"]) if book.get("ts") else None    # OKX sends "" for a missing value
                 seq = int(book.get("seqId", exch_ts if exch_ts is not None else local_ts))
                 prev = int(book.get("prevSeqId", seq))
                 for price, qty, *_ in book.get("bids", []):
@@ -769,7 +795,7 @@ class OKXSwapExchange(OKXExchange):
                         "type":            "funding",
                         "asset":           d.get("instId", arg.get("instId", "")).upper(),
                         "timestamp_ms":    local_ts,
-                        "exchange_ts":     int(d["ts"]) if "ts" in d else None,
+                        "exchange_ts":     int(d["ts"]) if d.get("ts") else None,
                         "mark_price":      None,
                         "funding_rate":    float(d["fundingRate"]),
                         # fundingTime is the coming settlement, the one fundingRate is for.
@@ -794,9 +820,9 @@ class OKXSwapExchange(OKXExchange):
                         "type":                "open_interest",
                         "asset":               d.get("instId", "").upper(),
                         "timestamp_ms":        local_ts,
-                        "exchange_ts":         int(d["ts"]) if "ts" in d else None,
+                        "exchange_ts":         int(d["ts"]) if d.get("ts") else None,
                         "open_interest":       float(d["oi"]),
-                        "open_interest_value": float(d["oiUsd"]) if "oiUsd" in d else None,
+                        "open_interest_value": float(d["oiUsd"]) if d.get("oiUsd") else None,
                     })
                 except (ValueError, TypeError, KeyError):
                     continue
@@ -847,8 +873,8 @@ class KrakenExchange(Exchange):
       - The `trade` channel sends executions with side/price/qty/trade_id/timestamp.
       - Symbol format is slash-separated, e.g. BTC/USD.
       - Kraken has no Binance-style sequence IDs on book updates; the message
-        timestamp (ms) is used as the ordering key. A CRC32 checksum is provided
-        for client-side book verification (not used here).
+        timestamp (ms) is used as the ordering key. Kraken's CRC32 book checksum
+        is checked when verify_checksums=True (see update_book_and_checksum).
       - Control messages: subscription acks carry a "method" key; heartbeat and
         status arrive on their own channels. All are ignored.
     """
@@ -888,7 +914,7 @@ class KrakenExchange(Exchange):
         # Kraken's checksum format is sensitive to exact digit formatting
         # (e.g. "65000.10" vs "65000.1" produce different checksums after
         # the decimal point is stripped), which a float round-trip would
-        # lose. See verify_checksum() and LOBStreamer's json.loads call.
+        # lose. See update_book_and_checksum() and LOBStreamer's json.loads call.
         self._books = {}
         # Must match the "depth" sent in subscribe_messages() -- Kraken
         # doesn't send explicit qty:0 removals for levels that fall out of
@@ -905,7 +931,9 @@ class KrakenExchange(Exchange):
             {"method": "subscribe",
              "params": {"channel": "book", "symbol": symbols, "depth": self._book_depth}},
             {"method": "subscribe",
-             "params": {"channel": "trade", "symbol": symbols}},
+             # no snapshot: Kraken's default, said outright so a change of default can't
+             # replay the last 50 trades as new ones on every reconnect
+             "params": {"channel": "trade", "symbol": symbols, "snapshot": False}},
         ]
 
     def normalize_symbol(self, symbol: str) -> str:
@@ -1075,6 +1103,8 @@ class KrakenExchange(Exchange):
     def _fmt_num(raw_value) -> str:
         """Kraken checksum number formatting: strip '.', then leading zeros."""
         s = str(raw_value)
+        if "e" in s.lower():                # 1e-05: Kraken's checksum needs plain digits
+            s = format(Decimal(s), "f")
         if "." in s:
             whole, frac = s.split(".", 1)
         else:
@@ -1283,12 +1313,13 @@ class BybitExchange(Exchange):
         # Python's built-in hash() is salted per process (PYTHONHASHSEED),
         # so it gave the same trade a different id after every restart.
         try:
-            return int(raw_id)
+            n = int(raw_id)
+            if 0 <= n < 2 ** 63:          # fits the int64 trade_id column
+                return n
         except (ValueError, TypeError):
-            digest = hashlib.blake2b(
-                str(raw_id).encode("utf-8"), digest_size=8
-            ).digest()
-            return int.from_bytes(digest, "big") % (10 ** 18)
+            pass
+        digest = hashlib.blake2b(str(raw_id).encode("utf-8"), digest_size=8).digest()
+        return int.from_bytes(digest, "big") % (10 ** 18)
 
     def snapshot_url(self, asset: str) -> str:
         return ""
@@ -1422,16 +1453,20 @@ class BybitLinearExchange(BybitExchange):
                     pass
 
             # open interest and its value arrive in this same message -- no
-            # separate channel needed, unlike OKX where these are split out
-            if "openInterest" in fresh and "openInterestValue" in known:
+            # separate channel needed, unlike OKX where these are split out.
+            # Bybit sends only what changed: "if a response param is not found in the
+            # message, its value has not changed" (V5 tickers docs). So when open interest
+            # comes without its value, the last value Bybit sent is still the current one.
+            if "openInterest" in fresh:
                 try:
+                    value = known.get("openInterestValue")
                     out.append({
                         "type":                "open_interest",
                         "asset":               asset,
                         "timestamp_ms":        local_ts,
                         "exchange_ts":         exch_ts,
-                        "open_interest":       float(known["openInterest"]),
-                        "open_interest_value": float(known["openInterestValue"]),
+                        "open_interest":       float(fresh["openInterest"]),
+                        "open_interest_value": float(value) if value not in (None, "") else None,
                     })
                 except (ValueError, TypeError):
                     pass
@@ -1468,10 +1503,10 @@ class BinanceFuturesExchange(BinanceExchange):
     """
     Binance USDⓢ-M Futures public WebSocket feed (fstream.binance.com).
 
-    NEW, and the least battle-tested adapter in this file -- spot trade/depth
-    message shapes carry over almost unchanged, but this has not been run
-    against a live connection from inside this environment. Differences
-    from BinanceExchange (spot) implemented here:
+    Spot trade/depth message shapes carry over almost unchanged; it has been
+    recorded live since 0.10 (funding, liquidations, open interest and book
+    ticker were added along the way). Differences from BinanceExchange (spot)
+    implemented here:
 
       - Different hosts: wss://fstream.binance.com for the socket,
         https://fapi.binance.com for REST snapshots (vs stream.binance.com /
@@ -1502,8 +1537,7 @@ class BinanceFuturesExchange(BinanceExchange):
         will NOT hold for dated/quarterly futures contracts (e.g.
         BTCUSDT_250926), which aren't handled by this adapter.
 
-    Recommend validating against a live connection -- and against a couple
-    of different contracts -- before relying on this for research data.
+    Only perpetual contracts are covered.
     """
 
     name = "binance_futures"
@@ -1583,7 +1617,9 @@ class BinanceFuturesExchange(BinanceExchange):
             # Futures continuity anchor is "pu" (previous final update id),
             # not "U" -- fall back to U if a futures-style message is ever
             # missing it, but pu is what Binance's docs say to chain on.
-            first_uid = int(data.get("pu", data["U"]))
+            # pu is the previous message's u. If it were ever missing, U - 1 is the same
+            # number for a continuous stream (U alone would make every message a gap of 1).
+            first_uid = int(data["pu"]) if data.get("pu") is not None else int(data["U"]) - 1
             last_uid = int(data["u"])
             # "E" (event time) is on Binance's depth payload per their docs
             # but isn't in `required` above -- some historical/replayed
@@ -1616,8 +1652,8 @@ class BinanceFuturesExchange(BinanceExchange):
                 })
             return out
 
-        # "@trade" falls through to BinanceExchange's handling unchanged --
-        # the spot and futures trade payload shapes match.
+        # "@trade" and "@bookTicker" fall through to BinanceExchange's handling
+        # unchanged -- the spot and futures payload shapes match.
         return super().parse_message(raw)
 
     def snapshot_url(self, asset: str) -> str:
@@ -1630,6 +1666,8 @@ class BinanceFuturesExchange(BinanceExchange):
         return f"https://fapi.binance.com/fapi/v1/fundingRate?symbol={asset.upper()}&limit=10"
 
     def parse_funding_history(self, asset: str, raw) -> List[dict]:
+        if isinstance(raw, dict) and "code" in raw:
+            raise ValueError(f"Binance error {raw.get('code')}: {raw.get('msg')}")    # logged by the caller
         if not isinstance(raw, list):
             return []
         local_ts = int(time.time() * 1000)
@@ -1658,6 +1696,8 @@ class BinanceFuturesExchange(BinanceExchange):
 
     def parse_open_interest(self, asset: str, raw: dict) -> List[dict]:
         # {"symbol":"BTCUSDT","openInterest":"10659.509","time":1625184323456}
+        if "code" in raw and "openInterest" not in raw:
+            raise ValueError(f"Binance error {raw.get('code')}: {raw.get('msg')}")    # logged by the caller
         required = {"openInterest", "time"}
         if not required.issubset(raw):
             return []
