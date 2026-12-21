@@ -141,8 +141,10 @@ class Exchange(ABC):
         if raw.get("success") is False:                                        # Kraken v2, Bybit
             return str(raw.get("error") or raw.get("ret_msg") or "request rejected")
         err = raw.get("error")
-        if isinstance(err, dict):                                              # Binance
+        if isinstance(err, dict):                                              # Binance WebSocket API
             return f"{err.get('code', '')} {err.get('msg', '')}".strip() or "error"
+        if "code" in raw and "msg" in raw and "data" not in raw and str(raw["code"]) != "0":
+            return f"{raw['code']} {raw['msg']}".strip()                       # Binance streams, OKX notices
         return None
 
     # -- Socket-delivered snapshots ---------------------------------------
@@ -1452,25 +1454,19 @@ class BybitLinearExchange(BybitExchange):
 
             # open interest and its value arrive in this same message -- no
             # separate channel needed, unlike OKX where these are split out.
-            # Bybit sends only what changed, so the value can arrive on its own (the price
-            # moved) and the quantity on its own. A value from before this quantity is
-            # scaled to it, not paired with it as is.
-            if "openInterestValue" in fresh:
-                known["_oi_for_value"] = known.get("openInterest")
+            # Bybit sends only what changed: "if a response param is not found in the
+            # message, its value has not changed" (V5 tickers docs). So when open interest
+            # comes without its value, the last value Bybit sent is still the current one.
             if "openInterest" in fresh:
                 try:
-                    value = fresh.get("openInterestValue")
-                    base = known.get("_oi_for_value")
-                    if value is None and known.get("openInterestValue") and base and float(base):
-                        value = float(known["openInterestValue"]) * float(fresh["openInterest"]) / float(base)
-                    known["_oi_for_value"] = fresh["openInterest"] if value is not None else base
+                    value = known.get("openInterestValue")
                     out.append({
                         "type":                "open_interest",
                         "asset":               asset,
                         "timestamp_ms":        local_ts,
                         "exchange_ts":         exch_ts,
                         "open_interest":       float(fresh["openInterest"]),
-                        "open_interest_value": float(value) if value is not None else None,
+                        "open_interest_value": float(value) if value not in (None, "") else None,
                     })
                 except (ValueError, TypeError):
                     pass

@@ -87,3 +87,50 @@ def test_no_temp_file_is_left_behind(gcs, tmp_path, monkeypatch):
                       fallback_dir=str(tmp_path / "fb"))
     writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "t")
     assert not list(tmp_path.glob("*.parquet"))
+
+
+def test_an_error_mentioning_412_is_not_a_name_clash(gcs, monkeypatch):
+    calls = []
+
+    class Flaky(FakeBucket):
+        def blob(self, path):
+            calls.append(path)
+
+            class B:
+                def upload_from_filename(self, local, if_generation_match=None):
+                    raise ConnectionError("Connection reset on local port 41200")
+            return B()
+
+    monkeypatch.setattr(sys.modules["google.cloud.storage"], "Client",
+                        lambda: types.SimpleNamespace(bucket=lambda n: Flaky({}, False)))
+    assert writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "t") is False
+    assert len(calls) == writers.MAX_RETRY_ATTEMPTS                    # retried, not looped through _dupN
+
+
+def test_fallbacks_in_the_same_second_are_both_kept(gcs, tmp_path):
+    gcs["fail"] = True
+    for _ in range(2):
+        writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "t", fallback_dir=str(tmp_path))
+    assert len(list(tmp_path.rglob("*.parquet"))) == 2
+
+
+def test_old_kraken_flat_fallbacks_still_upload(gcs, tmp_path):
+    gcs["fail"] = True
+    writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "kraken", "BTC/USD", "2026-12-21-000000",
+                      fallback_dir=str(tmp_path / "x"))
+    old = tmp_path / "trades_kraken_BTC" / "USD_2026-12-21-000000.parquet"     # how 0.14.0 saved it
+    old.parent.mkdir()
+    next((tmp_path / "x").rglob("*.parquet")).rename(old)
+    gcs["fail"] = False
+    writers.retry_gcs_fallbacks(str(tmp_path), "b")
+    assert "trades/kraken/BTC/USD/2026-12-21-000000.parquet" in gcs["store"]
+
+
+def test_startup_retries_do_not_wait(gcs, tmp_path, monkeypatch):
+    gcs["fail"] = True
+    for i in range(3):
+        writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", f"t{i}", fallback_dir=str(tmp_path))
+    slept = []
+    monkeypatch.setattr(writers.time, "sleep", slept.append)
+    writers.retry_gcs_fallbacks(str(tmp_path), "b")                  # still down: try each once, move on
+    assert slept == [] and len(list(tmp_path.rglob("*.parquet"))) == 3
