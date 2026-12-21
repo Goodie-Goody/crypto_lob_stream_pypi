@@ -1,0 +1,89 @@
+"""Google Cloud output (deprecated, removed in 1.0) must still never lose, mangle or duplicate rows."""
+import sys
+import types
+
+import pyarrow.parquet as pq
+import pytest
+
+from crypto_lob_stream import writers
+from crypto_lob_stream.schemas import TRADE_SCHEMA
+
+ROW = {"timestamp_ms": 1, "exchange_ts": 1, "exchange": "okx_swap", "asset": "BTC-USDT-SWAP",
+       "trade_id": 1, "price": 1.0, "quantity": 1.0, "buyer_maker": True}
+
+
+class FakeBucket:
+    def __init__(self, store, fail):
+        self.store, self.fail = store, fail
+
+    def blob(self, path):
+        bucket = self
+
+        class Blob:
+            def upload_from_filename(self, local, if_generation_match=None):
+                if bucket.fail:
+                    raise ConnectionError("network down")
+                if if_generation_match == 0 and path in bucket.store:
+                    err = Exception("412 conditionNotMet")
+                    err.code = 412
+                    raise err
+                bucket.store[path] = pq.read_table(local).num_rows
+        return Blob()
+
+
+@pytest.fixture
+def gcs(monkeypatch):
+    state = {"store": {}, "fail": False}
+    mod = types.ModuleType("google.cloud.storage")
+    mod.Client = lambda: types.SimpleNamespace(bucket=lambda name: FakeBucket(state["store"], state["fail"]))
+    google, cloud = types.ModuleType("google"), types.ModuleType("google.cloud")
+    google.cloud, cloud.storage = cloud, mod
+    monkeypatch.setitem(sys.modules, "google", google)
+    monkeypatch.setitem(sys.modules, "google.cloud", cloud)
+    monkeypatch.setitem(sys.modules, "google.cloud.storage", mod)
+    monkeypatch.setattr(writers.time, "sleep", lambda s: None)
+    return state
+
+
+@pytest.mark.parametrize("prefix,exchange,asset", [
+    ("open_interest", "binance_futures", "BTCUSDT"),
+    ("trades", "okx_swap", "BTC-USDT-SWAP"),
+    ("trades", "kraken", "BTC/USD"),
+])
+def test_an_outage_saves_once_and_uploads_to_the_right_path(gcs, tmp_path, prefix, exchange, asset):
+    gcs["fail"] = True
+    assert writers.write_gcs([ROW], TRADE_SCHEMA, "b", prefix, exchange, asset, "2026-12-21-000000",
+                             fallback_dir=str(tmp_path)) is True      # safe on disk: don't keep it in memory too
+    gcs["fail"] = False
+    writers.retry_gcs_fallbacks(str(tmp_path), "b")
+    assert gcs["store"] == {f"{prefix}/{exchange}/{asset}/2026-12-21-000000.parquet": 1}
+    assert not list(tmp_path.rglob("*.parquet"))
+
+
+def test_old_flat_fallback_names_still_upload(gcs, tmp_path):
+    gcs["fail"] = True
+    writers.write_gcs([ROW], TRADE_SCHEMA, "b", "open_interest", "binance_futures", "BTCUSDT", "2026-12-21-000000",
+                      fallback_dir=str(tmp_path / "x"))
+    (next((tmp_path / "x").rglob("*.parquet"))).rename(
+        tmp_path / "open_interest_binance_futures_BTCUSDT_2026-12-21-000000.parquet")
+    gcs["fail"] = False
+    writers.retry_gcs_fallbacks(str(tmp_path), "b")
+    assert "open_interest/binance_futures/BTCUSDT/2026-12-21-000000.parquet" in gcs["store"]
+
+
+def test_taken_names_get_the_next_free_dup(gcs):
+    for _ in range(3):
+        assert writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "2026-12-21-000000")
+    assert sorted(gcs["store"]) == [
+        "trades/okx/BTC-USDT/2026-12-21-000000.parquet",
+        "trades/okx/BTC-USDT/2026-12-21-000000_dup1.parquet",
+        "trades/okx/BTC-USDT/2026-12-21-000000_dup2.parquet",
+    ]
+
+
+def test_no_temp_file_is_left_behind(gcs, tmp_path, monkeypatch):
+    monkeypatch.setattr(writers.tempfile, "tempdir", str(tmp_path))
+    writers.write_gcs([{"bad": "row"}], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "t",
+                      fallback_dir=str(tmp_path / "fb"))
+    writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "t")
+    assert not list(tmp_path.glob("*.parquet"))

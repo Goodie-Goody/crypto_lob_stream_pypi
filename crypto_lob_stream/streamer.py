@@ -190,6 +190,7 @@ class LOBStreamer:
         max_silence: Optional[float] = None,
         checkpoint_interval: int = 0,
         maintenance_interval: int = 0,
+        max_buffer_rows: Optional[int] = None,
     ):
         if maintenance_interval and maintenance_interval < 60:
             raise ValueError("maintenance_interval must be 0 (off) or at least 60 seconds.")
@@ -245,6 +246,7 @@ class LOBStreamer:
         self.funding_history_poll_interval = funding_history_poll_interval
         self.silence_timeout = silence_timeout
         self.max_silence = max_silence
+        self.max_buffer_rows = max_buffer_rows
         self.checkpoint_interval = checkpoint_interval
         self.maintenance_interval = maintenance_interval
         for f in self.feeds:
@@ -291,6 +293,8 @@ class LOBStreamer:
         # Tracks which (exchange, asset) keys have had their initial
         # snapshot captured, for exchanges that deliver it over the socket.
         self._snapshot_taken: set = set()
+        self._resyncing: set = set()            # keys with a gap resync snapshot under way
+        self._parse_warned: dict = {}           # exchange -> when bad input was last logged
 
         self._setup_logging(log_dir)
 
@@ -306,7 +310,8 @@ class LOBStreamer:
         log_path = Path(log_dir)
         log_path.mkdir(exist_ok=True)
 
-        if not logger.handlers:
+        pkg = logging.getLogger("crypto_lob_stream")      # covers streamer, writers and exchanges
+        if not pkg.handlers:
             formatter = logging.Formatter(
                 "%(asctime)s %(levelname)s %(message)s",
                 datefmt="%Y-%m-%d %H:%M:%S",
@@ -317,9 +322,9 @@ class LOBStreamer:
             fh.setFormatter(formatter)
             ch = logging.StreamHandler()
             ch.setFormatter(formatter)
-            logger.addHandler(fh)
-            logger.addHandler(ch)
-            logger.setLevel(logging.INFO)
+            pkg.addHandler(fh)
+            pkg.addHandler(ch)
+            pkg.setLevel(logging.INFO)
 
     # ── Snapshot fetch (REST-based exchanges, e.g. Binance) ─────────────────────
 
@@ -340,28 +345,47 @@ class LOBStreamer:
         except Exception as e:
             logger.error(f"Snapshot fetch failed for {exch.name}/{asset}: {e}")
             return []
-        records = exch.parse_snapshot(asset, raw) or []
+        try:
+            records = exch.parse_snapshot(asset, raw) or []
+        except Exception as e:          # one bad reply must not stop the caller (e.g. every checkpoint)
+            logger.error(f"Snapshot for {exch.name}/{asset} could not be read: {type(e).__name__}: {e}")
+            return []
         for r in records:
             r["exchange"] = exch.name
         return records
 
     async def _fetch_snapshot(self, exch: Exchange, asset: str):
-        records = await self._get_snapshot(exch, asset)
+        key = self._key(exch.name, asset)
+        try:
+            records = await self._get_snapshot(exch, asset)
+        finally:
+            self._resyncing.discard(key)
         if not records:
             return
         ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S")
-        self._write(records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str)
+        # in a worker thread: a big book or a slow disk must not pause every feed
+        ok = await asyncio.to_thread(self._write, records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str)
         last_uid = records[0].get("last_update_id", 0)
+        if not ok:
+            logger.error(f"Snapshot for {exch.name}/{asset.upper()} could NOT be saved | lastUpdateId={last_uid}")
+            return
         logger.info(
             f"Snapshot stored for {exch.name}/{asset.upper()} | "
             f"lastUpdateId={last_uid} | levels={len(records)}"
         )
+        live = self._last_update_id.get(key)
+        if live is not None and last_uid < live and key not in self._after_snapshot:
+            # The live stream moved on while the snapshot was being fetched. Rewinding to it
+            # would make the next live update look like a gap, fetch another snapshot, and so
+            # on for ever. The stream since the snapshot is all saved, so a rebuild still works.
+            logger.info(f"Snapshot for {exch.name}/{asset.upper()} is older than the live stream "
+                        f"({last_uid} < {live}); keeping the live position")
+            return
         # Seed gap detection from the snapshot's own update id, so the very
         # first live message after the snapshot is checked for continuity
         # too -- that boundary is the single most likely place to miss
         # updates (REST fetch races the live stream).
         if self.detect_gaps and exch.has_sequence_ids:
-            key = self._key(exch.name, asset)
             self._last_update_id[key] = last_uid
             self._last_batch_seen.pop(key, None)
             self._after_snapshot.add(key)
@@ -374,10 +398,10 @@ class LOBStreamer:
         for r in records:
             r["exchange"] = exch.name
         ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S")
-        self._write(records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str)
-        logger.info(
-            f"Snapshot stored for {exch.name}/{asset.upper()} | levels={len(records)}"
-        )
+        if not self._write(records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str):
+            logger.error(f"Snapshot for {exch.name}/{asset.upper()} could NOT be saved")
+        else:
+            logger.info(f"Snapshot stored for {exch.name}/{asset.upper()} | levels={len(records)}")
         if self.detect_gaps and exch.has_sequence_ids:
             last_uid = records[0].get("last_update_id", 0)
             key = self._key(exch.name, asset)
@@ -533,8 +557,10 @@ class LOBStreamer:
                 f"{expected}, got {first_update_id} (missed {gap_size})"
             )
             if self.resync_on_gap and exch.snapshot_url(asset):
-                logger.info(f"Resyncing {exch.name}/{asset} via fresh snapshot after gap...")
-                asyncio.create_task(self._fetch_snapshot(exch, asset))
+                if key not in self._resyncing:      # one snapshot request at a time per asset
+                    self._resyncing.add(key)
+                    logger.info(f"Resyncing {exch.name}/{asset} via fresh snapshot after gap...")
+                    asyncio.create_task(self._fetch_snapshot(exch, asset))
             elif self.resync_on_gap:
                 logger.info(
                     f"{exch.name}/{asset} has no REST snapshot endpoint; "
@@ -690,11 +716,26 @@ class LOBStreamer:
 
     # ── Write dispatch ────────────────────────────────────────────────────────
 
-    def _write(self, records, schema, prefix, exchange_name, asset, ts_str):
+    def _parse(self, exch: Exchange, parse, raw) -> list:
+        """Parse one message or reply. A message the parser can't read is skipped and logged
+        (at most once a minute per exchange), never allowed to drop the connection or stop
+        every feed in the process."""
+        try:
+            return parse(raw) or []
+        except Exception as e:
+            now = time.monotonic()
+            if now - self._parse_warned.get(exch.name, -60.0) >= 60:
+                self._parse_warned[exch.name] = now
+                logger.warning(f"[{exch.name}] Skipped a message that could not be read: "
+                               f"{type(e).__name__}: {e} | {str(raw)[:300]}")
+            return []
+
+    def _write(self, records, schema, prefix, exchange_name, asset, ts_str) -> bool:
+        """Write one file now. True when it was saved."""
         if self.output == "local":
-            write_local(records, schema, self.output_dir, prefix, exchange_name, asset, ts_str)
+            return write_local(records, schema, self.output_dir, prefix, exchange_name, asset, ts_str)
         else:
-            write_gcs(
+            return write_gcs(
                 records, schema, self.bucket, prefix, exchange_name, asset, ts_str,
                 fallback_dir=self.fallback_dir,
             )
@@ -797,13 +838,20 @@ class LOBStreamer:
                 failed.append(batch)
         return counts, failed
 
-    @staticmethod
-    def _requeue(failed):
+    def _requeue(self, failed):
         """Put records from failed writes back at the front of their
         buffers (event-loop thread), so the next flush retries them in
-        order instead of losing them."""
-        for buffer, key, records, _schema, _prefix in failed:
+        order instead of losing them. With max_buffer_rows set, a buffer that
+        keeps failing (e.g. a full disk) drops its oldest rows past that limit,
+        loudly, rather than growing until the process runs out of memory."""
+        for buffer, key, records, _schema, prefix in failed:
             buffer[key] = records + buffer[key]
+            cap = self.max_buffer_rows
+            if cap and len(buffer[key]) > cap:
+                dropped = len(buffer[key]) - cap
+                del buffer[key][:dropped]
+                logger.error(f"DROPPED {dropped:,} oldest {prefix} rows for {key}: writes keep failing "
+                             f"and the buffer reached max_buffer_rows={cap:,}")
 
     def _report(self, counts):
         flush_time = datetime.now(timezone.utc).strftime("%H:%M UTC")
@@ -951,13 +999,18 @@ class LOBStreamer:
                         except (ValueError, TypeError):
                             continue
 
-                        if isinstance(raw, dict):
-                            if raw.get("event") in ("subscribe", "error"):
-                                continue
-                            if "method" in raw and "data" not in raw:
-                                continue
-                            if raw.get("channel") in ("heartbeat", "status"):
-                                continue
+                        if not isinstance(raw, dict):
+                            continue
+                        problem = exch.error_message(raw)
+                        if problem:
+                            logger.warning(f"[{exch.name}] The exchange reported a problem: {problem}")
+                            continue
+                        if raw.get("event") in ("subscribe", "error"):
+                            continue
+                        if "method" in raw and "data" not in raw:
+                            continue
+                        if raw.get("channel") in ("heartbeat", "status"):
+                            continue
 
                         # Optional checksum verification runs on book
                         # snapshot/update messages regardless of which
@@ -990,7 +1043,7 @@ class LOBStreamer:
                                 self._snapshot_taken.add(key)
                             continue
 
-                        for record in exch.parse_message(raw):
+                        for record in self._parse(exch, exch.parse_message, raw):
                             self._ingest(exch.name, exch, record)
 
             except asyncio.CancelledError:
@@ -1053,9 +1106,15 @@ class LOBStreamer:
                             raw = json.loads(message, parse_float=str)
                         except (ValueError, TypeError):
                             continue
-                        if isinstance(raw, dict) and raw.get("event") in ("subscribe", "error"):
+                        if not isinstance(raw, dict):
                             continue
-                        for record in exch.parse_aux_message(raw):
+                        problem = exch.error_message(raw)
+                        if problem:
+                            logger.warning(f"[{exch.name}] The exchange reported a problem (aux): {problem}")
+                            continue
+                        if raw.get("event") in ("subscribe", "error"):
+                            continue
+                        for record in self._parse(exch, exch.parse_aux_message, raw):
                             self._ingest(exch.name, exch, record)
 
             except asyncio.CancelledError:
@@ -1093,7 +1152,7 @@ class LOBStreamer:
             logger.error(f"Open interest fetch failed for {exch.name}/{asset}: {e}")
             return
 
-        for record in exch.parse_open_interest(asset, raw):
+        for record in self._parse(exch, lambda r: exch.parse_open_interest(asset, r), raw):
             self._ingest(exch.name, exch, record)
 
     async def _poll_open_interest_loop(self, feed: _Feed):
@@ -1126,7 +1185,8 @@ class LOBStreamer:
         except Exception as e:
             logger.error(f"Funding history fetch failed for {exch.name}/{asset}: {e}")
             return
-        for record in sorted(exch.parse_funding_history(asset, raw), key=lambda r: r["exchange_ts"]):
+        records = self._parse(exch, lambda r: exch.parse_funding_history(asset, r), raw)
+        for record in sorted(records, key=lambda r: r["exchange_ts"]):
             self._ingest(exch.name, exch, record)
 
     async def _poll_funding_history_loop(self, feed: _Feed):

@@ -7,6 +7,13 @@
 - **Stopping the recorder no longer loses data.** `systemctl stop`, `docker stop` and `kill` send SIGTERM, which nothing handled, so the last flush never ran and every stop or restart lost up to `flush_interval` seconds of rows. SIGTERM now stops it the same way as Ctrl+C, saving everything buffered.
 - A write still under way when the recorder stops is finished, and anything that failed is retried by the final flush instead of being dropped.
 - Flushing uses a steady clock, so the computer's clock being set back no longer delays it.
+- **A stale snapshot after a gap no longer starts a loop.** On Binance, a resync snapshot older than the live stream rewound the sequence, so every later update looked like a gap and fetched another snapshot. The live position is now kept, and only one resync runs at a time per asset.
+- **One unreadable message or reply no longer drops a connection or stops the recorder.** It is skipped and logged (once a minute per exchange). Before, a bad reply from the open-interest or funding poller stopped every feed in the process.
+- **Errors from the exchange are logged.** A rejected subscription (a mistyped or delisted symbol) used to record nothing with no message at all, on every exchange.
+- Messages from the file writer (failed writes, name collisions) now reach `streamer.log`, not just the console.
+- A snapshot that could not be saved is reported as such, not as "stored", and REST snapshots are written without pausing the feeds.
+- A row that doesn't fit its table (e.g. a number too big) is set aside in `_unwritable/` as JSON instead of blocking its whole table from being saved. New `max_buffer_rows` caps what is kept in memory while writes keep failing.
+- Google Cloud output (still being removed in 1.0): an outage no longer uploads rows twice, fallback files for `binance_futures`, `okx_swap`, `bybit_linear`, `open_interest` and the other names with `_` go back to the right place, Kraken's are no longer missed, repeated name clashes get `_dup1`, `_dup2`..., and no temporary files are left behind.
 
 ## 0.14.0
 

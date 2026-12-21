@@ -123,6 +123,24 @@ class Exchange(ABC):
     def parse_snapshot(self, asset: str, raw: dict) -> List[dict]:
         """Parse a raw REST snapshot response into normalised level records."""
 
+    # -- Errors the exchange sends back -----------------------------------
+
+    @staticmethod
+    def error_message(raw: dict):
+        """The exchange's own error in this message, as text, or None. Covers each
+        exchange's format: a rejected subscription (a mistyped or delisted symbol) must be
+        logged, not silently record nothing."""
+        if raw.get("event") == "error":                                        # OKX
+            return f"{raw.get('code', '')} {raw.get('msg', '')}".strip() or "error"
+        if raw.get("type") == "error":                                         # Coinbase
+            return " - ".join(str(x) for x in (raw.get("message"), raw.get("reason")) if x) or "error"
+        if raw.get("success") is False:                                        # Kraken v2, Bybit
+            return str(raw.get("error") or raw.get("ret_msg") or "request rejected")
+        err = raw.get("error")
+        if isinstance(err, dict):                                              # Binance
+            return f"{err.get('code', '')} {err.get('msg', '')}".strip() or "error"
+        return None
+
     # -- Socket-delivered snapshots ---------------------------------------
 
     def is_socket_snapshot(self, raw: dict) -> bool:
