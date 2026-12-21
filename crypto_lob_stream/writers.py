@@ -35,8 +35,15 @@ def write_local(records, schema, output_dir, prefix, exchange, asset, ts_str):
     (two recorders, or a clock problem), it logs loudly and adds _dup1, _dup2...
     An hour-only file name once silently destroyed over a hundred million rows.
     """
+    return not write_local_rows(records, schema, output_dir, prefix, exchange, asset, ts_str)
+
+
+def write_local_rows(records, schema, output_dir, prefix, exchange, asset, ts_str):
+    """write_local, returning the rows NOT saved (to retry): none on success; all of them
+    if the file could not be written; only the rows that don't fit the schema if those
+    could not be set aside, so the rows already saved are never saved twice."""
     if not records:
-        return True
+        return []
 
     out_path = Path(output_dir) / prefix / exchange / asset / f"{ts_str}.parquet"
     tmp = out_path.with_name(f".{ts_str}.{uuid.uuid4().hex}.tmp")
@@ -47,21 +54,22 @@ def write_local(records, schema, output_dir, prefix, exchange, asset, ts_str):
             pq.write_table(table, str(tmp), compression="snappy")
             out_path = _publish(tmp, out_path)
             logger.info(f"Wrote {table.num_rows:,} records -> {out_path}")
-        if bad:     # only once the good rows are saved: a failed write is retried whole
-            try:
-                _set_aside(bad, Path(output_dir), prefix, exchange, asset, ts_str)
-            except Exception as e:      # the good rows are saved: retrying the batch would save them twice
-                logger.error(f"{len(bad):,} {prefix} rows for {exchange}/{asset} did not fit the schema and "
-                             f"could not be set aside either ({e}); they are lost: {bad[:3]}")
-        return True
     except Exception as e:
         logger.error(f"Local write failed for {out_path}: {e}")
-        return False
+        return records
     finally:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
+    if bad:     # only once the good rows are saved
+        try:
+            _set_aside(bad, Path(output_dir), prefix, exchange, asset, ts_str)
+        except Exception as e:
+            logger.error(f"{len(bad):,} {prefix} rows for {exchange}/{asset} did not fit the schema and could "
+                         f"not be set aside either ({e}); they will be tried again")
+            return bad
+    return []
 
 
 def _to_table(records, schema):
