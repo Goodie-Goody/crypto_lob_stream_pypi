@@ -144,3 +144,17 @@ def test_rows_in_a_later_named_file_are_still_read_after_a_clock_step(tmp_path):
     _write(tmp_path, "depth", ex, a, "2026-06-01-003000", [_diff(T0 + 2_000, 12, 98.0, 3.0, ex, a)], DEPTH_SCHEMA)
     book = reconstruct(str(tmp_path), ex, a, until_ms=T0 + 3_000)
     assert book.bids == {100.0: 1.0, 99.0: 2.0, 98.0: 3.0}
+
+
+@pytest.mark.parametrize("ex", ["binance", "binance_futures"])
+def test_an_id_limit_alone_also_picks_an_older_snapshot(tmp_path, ex):
+    a = "BTCUSDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-000000", _book(_snap(T0, 100, [(100.0, 1.0)], ex, a)),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-000100", _book(_snap(T0 + 60_000, 200, [(50.0, 1.0)], ex, a)),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-000500", [_diff(T0 + 1_000, 101, 99.0, 2.0, ex, a)], DEPTH_SCHEMA)
+    book = reconstruct(str(tmp_path), ex, a, until_id=150)
+    assert book.snapshot_ms == T0 and book.bids == {100.0: 1.0, 99.0: 2.0}
+    with pytest.raises(FileNotFoundError, match="id 50"):
+        reconstruct(str(tmp_path), ex, a, until_id=50)

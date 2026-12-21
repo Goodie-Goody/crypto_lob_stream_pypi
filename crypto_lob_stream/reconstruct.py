@@ -251,7 +251,8 @@ def reconstruct(
     # snapshot -- the anchor we replay diffs forward from. (By name, a compacted
     # "2026-06-01" sorts after "2026-06-01-180500", which may hold a later snapshot.)
     snapshot_rows = []
-    if until_ms is None:
+    by_id = until_id is not None and exchange in REST_SNAPSHOT
+    if until_ms is None and not by_id:
         snapshot_rows = pq.read_table(str(snapshot_files[-1])).to_pylist()
     else:
         # The latest snapshot at or before the time (and, on Binance, the id) asked for,
@@ -259,9 +260,9 @@ def reconstruct(
         best = None
         for i, sf in enumerate(snapshot_files):
             for r in pq.read_table(str(sf)).to_pylist():
-                if r["timestamp_ms"] > until_ms:
+                if until_ms is not None and r["timestamp_ms"] > until_ms:
                     continue
-                if until_id is not None and exchange in REST_SNAPSHOT and r["last_update_id"] > until_id:
+                if by_id and r["last_update_id"] > until_id:
                     continue
                 key = (r["timestamp_ms"], i, r["last_update_id"])
                 if best is None or key > best[0]:
@@ -270,8 +271,10 @@ def reconstruct(
                     best[1].append(r)
         snapshot_rows = best[1] if best else []
     if not snapshot_rows:
-        if until_ms is not None:
-            raise FileNotFoundError(f"No {exchange}/{asset} snapshot at or before {until_ms}.")
+        if until_ms is not None or by_id:
+            limit = " and ".join(x for x in (f"time {until_ms}" if until_ms is not None else "",
+                                              f"id {until_id}" if by_id else "") if x)
+            raise FileNotFoundError(f"No {exchange}/{asset} snapshot at or before {limit}.")
         raise ValueError(f"Snapshot file {snapshot_files[-1]} is empty.")
     # A compacted file holds many snapshots one after another: use only the last one.
     last = snapshot_rows[-1]
