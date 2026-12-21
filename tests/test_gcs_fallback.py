@@ -131,10 +131,23 @@ def test_startup_retries_do_not_wait(gcs, tmp_path, monkeypatch):
     gcs["fail"] = True
     for i in range(3):
         writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", f"t{i}", fallback_dir=str(tmp_path))
-    slept, tried = [], []
+    saved = sorted(str(p) for p in tmp_path.rglob("*.parquet"))
+    sent, slept = [], []
+
+    class Down:                                     # GCS still down: record which local file each try sent
+        def bucket(self, name):
+            return self
+
+        def blob(self, path):
+            class B:
+                def upload_from_filename(self, local, if_generation_match=None):
+                    sent.append(str(local))
+                    raise ConnectionError("network down")
+            return B()
+
+    monkeypatch.setattr(sys.modules["google.cloud.storage"], "Client", Down)
     monkeypatch.setattr(writers.time, "sleep", slept.append)
-    real = writers._upload
-    monkeypatch.setattr(writers, "_upload", lambda *a, **k: (tried.append(a[3]), real(*a, **k))[1])
-    writers.retry_gcs_fallbacks(str(tmp_path), "b")                  # still down: try each once, move on
-    assert slept == [] and len(list(tmp_path.rglob("*.parquet"))) == 3
-    assert sorted(tried) == sorted({str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*.parquet")})  # each once
+    writers.retry_gcs_fallbacks(str(tmp_path), "b")                  # try each once, move on, no waiting
+    assert slept == []
+    assert sorted(sent) == saved                                      # every file sent, each exactly once
+    assert sorted(str(p) for p in tmp_path.rglob("*.parquet")) == saved
