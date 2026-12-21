@@ -2,6 +2,13 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
 
+## Unreleased
+
+- **Stopping the recorder no longer loses data.** `systemctl stop`, `docker stop` and `kill` send SIGTERM, which nothing handled, so the last flush never ran and every stop or restart lost up to `flush_interval` seconds of rows. SIGTERM now stops it the same way as Ctrl+C, saving everything buffered.
+- A write still under way when the recorder stops is finished, and anything that failed is retried by the final flush instead of being dropped.
+- A second SIGTERM while it is saving is logged and ignored instead of cutting the save short, and Ctrl+C on Python 3.10 (which cancels every task at once) no longer drops a write under way. The SIGTERM handler is removed when `run()` returns.
+- Flushing uses a steady clock, so the computer's clock being set back no longer delays it.
+
 ## 0.14.0
 
 - **New: `maintenance_interval` saves the maintenance that Kraken and OKX announce**, to a new `maintenance` table, so that a quiet period can be told apart from a missed one. One row when a notice appears and one each time it changes. Off by default. See [maintenance](SCHEMAS.md#maintenance-opt-in-from-0140).

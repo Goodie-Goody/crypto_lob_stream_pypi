@@ -1,4 +1,6 @@
 import asyncio
+import functools
+import signal
 import json
 import logging
 import logging.handlers
@@ -277,7 +279,7 @@ class LOBStreamer:
         # Last settled funding time seen per key, so repeated REST polls
         # don't write the same settlement twice.
         self._funding_settled_seen: dict = {}
-        self._last_flush: float = time.time()
+        self._last_flush: float = time.monotonic()   # not wall-clock: a clock step must not stop flushing
 
         # Gap detection state, keyed the same way.
         self._last_update_id: dict = {}
@@ -824,7 +826,7 @@ class LOBStreamer:
         """Synchronous flush: used for the final flush on shutdown and by
         callers outside the event loop. The periodic heartbeat uses
         _flush_async() so slow writes never block the WebSocket readers."""
-        now = time.time()
+        now = time.monotonic()
         if not force and (now - self._last_flush) < self.flush_interval:
             return
         batches = self._take_batches()
@@ -838,16 +840,22 @@ class LOBStreamer:
         thread. Before 0.9.3 writes ran on the event loop itself, so a slow
         disk or GCS upload paused every WebSocket reader for its duration --
         long enough, under load, for exchanges to drop the connection."""
-        now = time.time()
+        now = time.monotonic()
         if not force and (now - self._last_flush) < self.flush_interval:
             return
         batches = self._take_batches()
         if batches:
-            counts, failed = await asyncio.to_thread(
-                self._write_batches, batches, self._flush_ts()
-            )
+            # A plain executor future, not a Task: on Python 3.10, Ctrl+C cancels every Task at
+            # once, and cancelling this one would drop the batches it was writing.
+            write = asyncio.get_running_loop().run_in_executor(
+                None, functools.partial(self._write_batches, batches, self._flush_ts()))
+            counts, failed, stopping = await _finish(write, batches)
             self._requeue(failed)
             self._report(counts)
+            if stopping:
+                # Stopping while a write was under way: it was finished and what failed put
+                # back, so the final flush on shutdown retries it rather than losing it.
+                raise asyncio.CancelledError
         self._last_flush = now
 
     # ── Main loop ─────────────────────────────────────────────────────────────
@@ -1152,19 +1160,44 @@ class LOBStreamer:
             if any(f.exchange.funding_history_url(a) for a in f.assets):
                 tasks.append(self._poll_funding_history_loop(f))
 
+        self._stop_on_sigterm()
         heartbeat_task = asyncio.create_task(self._heartbeat())
         try:
             await asyncio.gather(*tasks)
         finally:
             heartbeat_task.cancel()
-            try:
-                await heartbeat_task
-            except asyncio.CancelledError:
-                pass
+            # Wait for the heartbeat's last write even if we are cancelled again meanwhile
+            # (a second signal), so the final flush below never races it.
+            while not heartbeat_task.done():
+                try:
+                    await asyncio.shield(heartbeat_task)
+                except asyncio.CancelledError:
+                    pass
             self._flush(force=True)
+            try:
+                asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+
+    def _stop_on_sigterm(self):
+        """Treat SIGTERM (systemd stop, docker stop, kill) like Ctrl+C: stop the feeds and
+        save what is still buffered. Without this, every stop or restart lost up to
+        flush_interval seconds of data."""
+        main, fired = asyncio.current_task(), []
+
+        def on_sigterm():
+            if fired:           # already stopping: a second SIGTERM must not cut the final save short
+                logger.warning("SIGTERM again: still saving the buffer, please wait")
+                return
+            fired.append(1)
+            main.cancel()
+        try:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, on_sigterm)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass    # Windows, or not the main thread: only Ctrl+C stops cleanly there
 
     def run(self):
-        """Start the streamer. Blocks until interrupted."""
+        """Start the streamer. Blocks until interrupted (Ctrl+C or SIGTERM)."""
         logger.info("Starting LOBStreamer")
         for feed in self.feeds:
             logger.info(f"Exchange: {feed.exchange.name} | Assets: {[a.upper() for a in feed.assets]}")
@@ -1179,5 +1212,20 @@ class LOBStreamer:
         logger.info(f"Book ticker   : {self.book_ticker} | Keep raw: {self.keep_raw}")
         try:
             _run_loop(self._stream())
-        except KeyboardInterrupt:
-            print("\nStopped. Final buffers flushed.")
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            logger.info("Stopped. Final buffers flushed.")
+
+
+async def _finish(write, batches):
+    """(counts, failed, stopping): wait for a write running in a worker thread to end, even if
+    the waiting task is cancelled, any number of times, in the meantime. stopping is True if
+    it was. If the write never started, every batch counts as failed (to be retried)."""
+    stopping = False
+    while True:
+        try:
+            counts, failed = await asyncio.shield(write)
+            return counts, failed, stopping
+        except asyncio.CancelledError:
+            stopping = True
+            if write.cancelled():
+                return {}, batches, True
