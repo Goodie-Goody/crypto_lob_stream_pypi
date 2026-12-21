@@ -132,6 +132,7 @@ def test_startup_retries_do_not_wait(gcs, tmp_path, monkeypatch):
     for i in range(3):
         writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", f"t{i}", fallback_dir=str(tmp_path))
     saved = sorted(str(p) for p in tmp_path.rglob("*.parquet"))
+    assert len(saved) == 3                          # all three outage writes were kept as fallbacks
     sent, slept = [], []
 
     class Down:                                     # GCS still down: record which local file each try sent
