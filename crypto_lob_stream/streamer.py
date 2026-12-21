@@ -34,7 +34,7 @@ from .schemas import (
     SNAPSHOT_SCHEMA,
     TRADE_SCHEMA,
 )
-from .writers import GCS_RETIRING, retry_gcs_fallbacks, write_gcs, write_local
+from .writers import write_local_rows, GCS_RETIRING, retry_gcs_fallbacks, write_gcs, write_local
 
 
 def _run_loop(coro):
@@ -929,10 +929,16 @@ class LOBStreamer:
             exchange_name, asset = key.split(":", 1)
             try:
                 if self.output == "local":
-                    success = write_local(
+                    unsaved = write_local_rows(
                         records, schema, self.output_dir, prefix,
                         exchange_name, asset, ts_str,
                     )
+                    if unsaved and len(unsaved) < len(records):
+                        # the rest was saved: retry only these, never the saved ones again
+                        counts[key][prefix] = len(records) - len(unsaved)
+                        failed.append((buffer, key, unsaved, schema, prefix))
+                        continue
+                    success = not unsaved
                 else:
                     success = write_gcs(
                         records, schema, self.bucket, prefix,
