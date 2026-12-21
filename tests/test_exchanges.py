@@ -220,7 +220,8 @@ def test_okx_normalize():
 
 
 def test_okx_ws_url():
-    assert urlparse(OKXExchange().ws_url(["BTC-USDT"])).hostname == "ws.okx.com"
+    url = urlparse(OKXExchange().ws_url(["BTC-USDT"]))
+    assert url.scheme == "wss" and url.hostname == "ws.okx.com"
 
 
 def test_okx_subscribe_messages():
@@ -427,7 +428,8 @@ def test_bybit_normalize():
 
 
 def test_bybit_ws_url():
-    assert urlparse(BybitExchange().ws_url(["BTCUSDT"])).hostname == "stream.bybit.com"
+    url = urlparse(BybitExchange().ws_url(["BTCUSDT"]))
+    assert url.scheme == "wss" and url.hostname == "stream.bybit.com"
 
 
 def test_bybit_subscribe_messages():
