@@ -220,9 +220,12 @@ def _sample(bk, bq, bt, ak, aq, at, st, top, acc, out, ok, j, t, sizes, bands, r
 
 @njit(cache=True)
 def replay(t, et, side, price, qty, first, final, prevf, bk, bq, bt, ak, aq, at, st, top, acc,
-           next_t, step, t_end, out, ok, mids, sizes, bands, heal_us, repair, chain_mode):
-    """Apply rows in file order, sampling every ``step``. Returns (samples, mids written)."""
-    j = nm = 0
+           next_t, step, t_end, out, ok, mids, nm0, sizes, bands, heal_us, repair, chain_mode):
+    """Apply rows in file order, sampling every ``step``. Returns (samples, mids written).
+    ``nm0``: mids already in ``mids`` (the last one of the replay before, so that healing
+    which ends early in this one can follow on from it)."""
+    j = 0
+    nm = nm0
     open_msg = False
     for i in range(t.shape[0]):
         ti = t[i]
