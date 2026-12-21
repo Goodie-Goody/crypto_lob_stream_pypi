@@ -2,7 +2,7 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
 
-## Unreleased
+## 0.14.1 (21 December 2026)
 
 - **Stopping the recorder no longer loses data.** `systemctl stop`, `docker stop` and `kill` send SIGTERM, which nothing handled, so the last flush never ran and every stop or restart lost up to `flush_interval` seconds of rows. SIGTERM now stops it the same way as Ctrl+C, saving everything buffered.
 - A write still under way when the recorder stops is finished, and anything that failed is retried by the final flush instead of being dropped.
