@@ -24,6 +24,12 @@ def test_available_exchanges():
     assert "coinbase" in ex
 
 
+def _ws(url, host):
+    """A secure WebSocket URL to ``host``, with no user information (the client refuses it)."""
+    u = urlparse(url)
+    assert (u.scheme, u.hostname, u.username, u.password) == ("wss", host, None, None)
+
+
 def test_get_exchange_binance():
     assert get_exchange("binance").name == "binance"
     assert get_exchange("BINANCE").name == "binance"
@@ -53,7 +59,7 @@ def test_binance_ws_url():
     assert "btcusdt@trade" in url
     assert "btcusdt@depth@100ms" in url
     assert "ethusdt@trade" in url
-    assert urlparse(url).scheme == "wss" and urlparse(url).hostname == "stream.binance.com"
+    _ws(url, "stream.binance.com")
 
 
 def test_binance_no_subscribe_messages():
@@ -102,7 +108,8 @@ def test_binance_parse_malformed():
 
 def test_binance_snapshot_url():
     b = BinanceExchange()
-    assert urlparse(b.snapshot_url("BTCUSDT")).hostname == "api.binance.com"
+    u = urlparse(b.snapshot_url("BTCUSDT"))
+    assert (u.scheme, u.hostname, u.path) == ("https", "api.binance.com", "/api/v3/depth")
     assert "BTCUSDT" in b.snapshot_url("btcusdt")
 
 
@@ -220,8 +227,7 @@ def test_okx_normalize():
 
 
 def test_okx_ws_url():
-    url = urlparse(OKXExchange().ws_url(["BTC-USDT"]))
-    assert url.scheme == "wss" and url.hostname == "ws.okx.com"
+    _ws(OKXExchange().ws_url(["BTC-USDT"]), "ws.okx.com")
 
 
 def test_okx_subscribe_messages():
@@ -428,8 +434,7 @@ def test_bybit_normalize():
 
 
 def test_bybit_ws_url():
-    url = urlparse(BybitExchange().ws_url(["BTCUSDT"]))
-    assert url.scheme == "wss" and url.hostname == "stream.bybit.com"
+    _ws(BybitExchange().ws_url(["BTCUSDT"]), "stream.bybit.com")
 
 
 def test_bybit_subscribe_messages():
@@ -552,7 +557,7 @@ def test_binance_futures_in_registry():
 def test_binance_futures_ws_url_uses_futures_host():
     bf = BinanceFuturesExchange()
     url = bf.ws_url(["BTCUSDT"])
-    assert urlparse(url).scheme == "wss" and urlparse(url).hostname == "fstream.binance.com"
+    _ws(url, "fstream.binance.com")
     assert "btcusdt@trade" in url
     assert "btcusdt@depth@100ms" in url
     # markPrice moved to the auxiliary /market-routed connection (see
