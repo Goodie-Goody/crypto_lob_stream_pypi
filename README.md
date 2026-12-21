@@ -25,7 +25,7 @@ Record the order books, trades and futures data of major crypto exchanges to Par
 pip install crypto-lob-stream
 ```
 
-Requires Python 3.10+. Extras: `"crypto-lob-stream[features]"` for features and stress events, `[export]` for the export command, `[gcs]` for Google Cloud Storage, `[fast]` for a faster event loop on Linux and macOS.
+Requires Python 3.10+. Extras: `"crypto-lob-stream[features]"` for features and stress events, `[export]` for the export command, `[hub]` to download the published dataset, `[gcs]` for Google Cloud Storage, `[fast]` for a faster event loop on Linux and macOS.
 
 On Windows, if `crypto-lob-stream` isn't found, use `python -m crypto_lob_stream.cli` instead.
 
@@ -99,6 +99,20 @@ lob_data/{table}/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet
 | `book_ticker`, `raw` | opt-in: best bid and offer (Binance); every message as received |
 
 `timestamp_ms` is always your receive time, so it is safe to sort and join on. `exchange_ts` is the exchange's own time, and stays empty when the exchange sent none. Here is [every column explained](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/SCHEMAS.md), and how to [merge the small files, list what you have, or copy files to the cloud](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FILES.md).
+
+## Using the published data
+
+Months of recordings are free on Hugging Face ([Goooddy/crypto-lob-stream](https://huggingface.co/datasets/Goooddy/crypto-lob-stream), CC BY-NC-SA 4.0). Download days of one series, checked against the published checksums, into a folder every command here can read:
+
+```python
+from crypto_lob_stream import download, load, reconstruct
+
+root = download("binance", "BTCUSDT", "2026-12-01", "2026-12-03")   # depth, snapshots and trades
+book = reconstruct(root, "binance", "BTCUSDT")
+trades = load("trades", "kraken", "BTC/USD", "2026-12-01")          # a pyarrow Table
+```
+
+Or `crypto-lob-stream download --exchange binance --asset BTCUSDT --start 2026-12-01 --end 2026-12-03 --out ./data`. Needs `pip install "crypto-lob-stream[hub]"`.
 
 ## Features and stress events
 

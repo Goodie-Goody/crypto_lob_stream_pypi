@@ -155,6 +155,21 @@ def main():
              "per-day summary goes next to it as MANIFEST_by_day.csv/.json.",
     )
 
+    # -- download subcommand
+    dl_parser = subparsers.add_parser(
+        "download",
+        help="Download days of the published dataset (Hugging Face), checked against its checksums.",
+    )
+    dl_parser.add_argument("--exchange", required=True, help="e.g. binance, okx_swap, kraken")
+    dl_parser.add_argument("--asset", required=True,
+                           help="as the recorder writes it: BTCUSDT, BTC-USDT-SWAP (okx_swap), BTC/USD (kraken), BTC-USD (coinbase)")
+    dl_parser.add_argument("--start", required=True, help="first day, YYYY-MM-DD (UTC)")
+    dl_parser.add_argument("--end", help="last day (default: the first)")
+    dl_parser.add_argument("--tables", default="depth,snapshots,trades",
+                           help="comma-separated (default: depth,snapshots,trades)")
+    dl_parser.add_argument("--out", default=None,
+                           help="folder (default: ~/.cache/crypto-lob-stream, or $CRYPTO_LOB_STREAM_DATA)")
+
     # -- export subcommand
     export_parser = subparsers.add_parser(
         "export",
@@ -218,6 +233,13 @@ def main():
 
     if args.command == "manifest":
         run_manifest(args.dir, args.out)
+        return
+
+    if args.command == "download":
+        from .download import download
+        root = download(args.exchange, args.asset, args.start, args.end,
+                        tables=[t.strip() for t in args.tables.split(",") if t.strip()], dest=args.out)
+        print(f"Saved under {root}")
         return
 
     if args.command == "export":
