@@ -194,7 +194,7 @@ def test_trade_and_jump_formulas():
     tr = pl.DataFrame({"time": us, "price": [100 + rng.uniform(-1, 1) for _ in us], "qty": [rng.uniform(1, 2) for _ in us],
                        "is_buyer_maker": [rng.random() < .5 for _ in us]}).with_columns(
         pl.col("time").cast(pl.Datetime("us")).dt.replace_time_zone("UTC"))
-    b = trade_bars(tr, pl.DataFrame(mids, schema=["time", "mid"], orient="row"), 60, []).sort("time")
+    b = trade_bars(tr, pl.DataFrame(mids, schema=["time", "mid"], orient="row"), 60, [])[0].sort("time")
     end = US + 300_000_000
     win = b.filter(pl.col("time").dt.epoch("us") <= end)
     num = den = 0.0

@@ -30,8 +30,10 @@ from ._maic.timegrid import seconds_to_bars
 
 MAX_AGE_S = 3600             # carry the last funding / open-interest value at most this long
 LIVE_S = 600                 # a message this recent shows the liquidation feed was up
-# The table that shares a connection with liquidations and is sent all the time.
-LIVE_TABLE = {"binance_futures": "funding", "bybit_linear": "open_interest", "okx_swap": "open_interest"}
+# The table that shares a connection with liquidations and is sent all the time. Bybit's
+# open interest is only sent when it changes, so its funding (mark price, about once a
+# second, same connection) shows the feed was up.
+LIVE_TABLE = {"binance_futures": "funding", "bybit_linear": "funding", "okx_swap": "open_interest"}
 
 
 def _read(raw_root: str, venue: str, table: str, sym: str, start: date, end: date) -> pl.DataFrame:
@@ -86,6 +88,9 @@ def add_perp_columns(feats: pl.DataFrame, raw_root: str, venue: str, sym: str, s
                 ("quote", value.filter(pl.col("position") == p).sum()),
                 ("n", (pl.col("position") == p).sum().cast(pl.Float64)))])
         g = g.join(per_bar, on="_ms", how="left").with_columns([pl.col(c).fill_null(0.0) for c in names]).sort("_ms")
+    # a bar with a liquidation in it shows the feed was up, whatever the other table says
+    seen = (pl.col("liq_long_n") + pl.col("liq_short_n")) > 0
+    g = g.with_columns((pl.col("qc_liq_known") | seen.fill_null(False)).alias("qc_liq_known"))
     g = g.with_columns([pl.when(pl.col("qc_liq_known")).then(pl.col(c)).alias(c) for c in names])
     roll = []
     for w in windows_s:

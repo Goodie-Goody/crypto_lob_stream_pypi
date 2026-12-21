@@ -85,10 +85,19 @@ def _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, t):
         st[TOPOK] = 0
         return nm
     mid = (bk[nb - 1] - ak[na - 1]) / 2.0
-    if nm == 0 or mids[nm - 1, 1] != mid:
+    # Trades are priced against these mids, so only a book that can be trusted gives one:
+    # not after a lost message (invalid, or still healing) and not crossed. Otherwise a NaN
+    # is recorded, so a trade then gets no mid rather than a wrong or stale one.
+    usable = st[VALID] == 1 and (st[HEAL] == NONE or t >= st[HEAL]) and bk[nb - 1] < -ak[na - 1]
+    if not usable:
+        mid = np.nan
+    prev_nan = nm > 0 and np.isnan(mids[nm - 1, 1])
+    if nm == 0 or (np.isnan(mid) and not prev_nan) or (not np.isnan(mid) and (prev_nan or mids[nm - 1, 1] != mid)):
         mids[nm, 0] = t
         mids[nm, 1] = mid
         nm += 1
+    if not usable:
+        mid = (bk[nb - 1] - ak[na - 1]) / 2.0          # order flow is still counted in quote
     if st[TOPOK] == 1:
         e = 0.0
         for m in range(TOP):
