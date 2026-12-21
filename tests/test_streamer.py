@@ -596,7 +596,7 @@ def test_async_flush_writes_off_the_event_loop(tmp_path):
     def slow_write(*args, **kwargs):
         seen["thread"] = threading.current_thread()
         _time.sleep(0.3)
-        return True
+        return []                       # nothing left unsaved
 
     async def main():
         ticks = 0
@@ -608,7 +608,7 @@ def test_async_flush_writes_off_the_event_loop(tmp_path):
                 await asyncio.sleep(0.01)
 
         t = asyncio.create_task(ticker())
-        with patch("crypto_lob_stream.streamer.write_local", side_effect=slow_write):
+        with patch("crypto_lob_stream.streamer.write_local_rows", side_effect=slow_write):
             await s._flush_async(force=True)
         t.cancel()
         return ticks
@@ -633,7 +633,7 @@ def test_failed_write_is_requeued_ahead_of_new_records(tmp_path):
                 "quantity": 1.0, "buyer_maker": False}
 
     s._trade_buffer[key].extend([rec(1), rec(2)])
-    with patch("crypto_lob_stream.streamer.write_local", return_value=False):
+    with patch("crypto_lob_stream.streamer.write_local_rows", side_effect=lambda records, *a: records):
         s._flush(force=True)
     s._trade_buffer[key].append(rec(3))
     assert [r["trade_id"] for r in s._trade_buffer[key]] == [1, 2, 3]
