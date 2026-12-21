@@ -302,7 +302,22 @@ def test_snapshots_are_saved_in_the_order_received(tmp_path, monkeypatch):
 def test_rows_saved_before_setting_aside_fails_are_not_saved_again(tmp_path, monkeypatch):
     good = {"timestamp_ms": 1, "exchange_ts": 1, "exchange": "bybit", "asset": "BTCUSDT",
             "trade_id": 1, "price": 1.0, "quantity": 1.0, "buyer_maker": True}
+    bad = {**good, "trade_id": 2 ** 64}
     monkeypatch.setattr(writers, "_set_aside", lambda *a, **k: (_ for _ in ()).throw(OSError("no space")))
-    assert writers.write_local([good, {**good, "trade_id": 2 ** 64}], TRADE_SCHEMA, str(tmp_path),
-                               "trades", "bybit", "BTCUSDT", "t") is True       # not retried whole
+    # only the row not saved is handed back to retry
+    assert writers.write_local_rows([good, bad], TRADE_SCHEMA, str(tmp_path), "trades", "bybit", "BTCUSDT", "t") == [bad]
     assert len(list(tmp_path.rglob("*.parquet"))) == 1
+    # nothing saved at all: a failure, so the batch is retried
+    assert writers.write_local([bad], TRADE_SCHEMA, str(tmp_path), "trades", "bybit", "BTCUSDT", "u") is False
+
+
+def test_the_recorder_retries_only_the_rows_not_saved(tmp_path, monkeypatch):
+    s = streamer(tmp_path, exchange="bybit")
+    good = {"timestamp_ms": 1, "exchange_ts": 1, "exchange": "bybit", "asset": "BTCUSDT",
+            "trade_id": 1, "price": 1.0, "quantity": 1.0, "buyer_maker": True}
+    bad = {**good, "trade_id": 2 ** 64}
+    monkeypatch.setattr(writers, "_set_aside", lambda *a, **k: (_ for _ in ()).throw(OSError("no space")))
+    s._trade_buffer["bybit:BTCUSDT"] = [good, bad]
+    s._flush(force=True)
+    assert s._trade_buffer["bybit:BTCUSDT"] == [bad]
+    assert len(list((tmp_path / "trades").rglob("*.parquet"))) == 1
