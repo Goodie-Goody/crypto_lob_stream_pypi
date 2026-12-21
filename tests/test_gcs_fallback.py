@@ -137,4 +137,4 @@ def test_startup_retries_do_not_wait(gcs, tmp_path, monkeypatch):
     monkeypatch.setattr(writers, "_upload", lambda *a, **k: (tried.append(a[3]), real(*a, **k))[1])
     writers.retry_gcs_fallbacks(str(tmp_path), "b")                  # still down: try each once, move on
     assert slept == [] and len(list(tmp_path.rglob("*.parquet"))) == 3
-    assert len(tried) == 3                                            # each was tried
+    assert sorted(tried) == sorted({str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*.parquet")})  # each once
