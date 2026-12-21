@@ -67,12 +67,17 @@ def find_outages(paths: list[str], start_ms: int, end_ms: int) -> list[tuple[int
     return out
 
 
-def in_outage(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.Series:
+def in_outage(photos: pl.DataFrame, outages: list[tuple[int, int]], causal: bool = False) -> pl.Series:
     """A photo at t shows the book after the second (t - 1 s, t]. Inside an outage
-    (a, b), seconds without any message show a book nobody was updating: not valid."""
+    (a, b), seconds without any message show a book nobody was updating: not valid.
+
+    An outage is only known afterwards (from how long the silence lasted, or the snapshot
+    after it). ``causal=True`` marks only the seconds by which the silence had already
+    lasted OUTAGE_MS, which is known at the time: use it for anything a model reads.
+    The default marks the whole silence, for quality checks (qc_book_outage_s)."""
     if not outages:
         return pl.Series("_out", np.zeros(photos.height, bool))
-    a = np.array([x[0] + 1000 for x in outages])
+    a = np.array([x[0] + (OUTAGE_MS if causal else 1000) for x in outages])
     b = np.array([x[1] for x in outages])
     t = photos["time"].dt.epoch("ms").to_numpy()
     i = np.searchsorted(a, t, side="right") - 1
@@ -80,11 +85,37 @@ def in_outage(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.Series
 
 
 def _mark_outages(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.DataFrame:
-    out = in_outage(photos, outages)
+    """Blank the seconds known at the time to be in an outage; ``_out`` keeps the whole
+    outage, known afterwards, for qc_book_outage_s."""
+    blank = in_outage(photos, outages, causal=True).alias("_blank")
     cols = [c for c in photos.columns if c not in ("time", "valid")]
-    return photos.with_columns(out).with_columns(
-        (pl.col("valid") & ~pl.col("_out")).alias("valid"),
-        *[pl.when(~pl.col("_out")).then(pl.col(c)).alias(c) for c in cols])
+    return photos.with_columns(in_outage(photos, outages), blank).with_columns(
+        (pl.col("valid") & ~pl.col("_blank")).alias("valid"),
+        *[pl.when(~pl.col("_blank")).then(pl.col(c)).alias(c) for c in cols]).drop("_blank")
+
+
+def book_age(paths: list[str], ends_ms: np.ndarray) -> np.ndarray:
+    """Seconds from the last order-book message strictly before each time in ``ends_ms``
+    (sorted) to that time; NaN before the first message. Known at the time, unlike outages."""
+    out = np.full(len(ends_ms), np.nan)
+    last, k = None, 0
+    for p in paths:
+        t = io.read_parquet(p, columns=["event_time"])
+        if t.is_empty():
+            continue
+        t = t.select(to_datetime_us("event_time").dt.epoch("ms")).to_series().unique().sort().to_numpy()
+        while k < len(ends_ms) and ends_ms[k] <= t[-1]:
+            i = int(np.searchsorted(t, ends_ms[k], side="left")) - 1
+            prev = t[i] if i >= 0 else last
+            if i >= 0 and last is not None:
+                prev = max(prev, last)
+            if prev is not None:
+                out[k] = (ends_ms[k] - prev) / 1000
+            k += 1
+        last = int(t[-1]) if last is None else max(last, int(t[-1]))
+    if last is not None:
+        out[k:] = (ends_ms[k:] - last) / 1000
+    return out
 
 
 def _bars(photos: pl.DataFrame, bar_seconds: int) -> pl.DataFrame:
@@ -210,6 +241,8 @@ def add_extra(job: dict, result: dict) -> dict:
             feats = feats.join(secs.group_by(bar.alias("time")).agg(
                 pl.col("_out").sum().cast(pl.Float64).alias("qc_book_outage_s")), on="time", how="left")
         feats = feats.join(cols, on="time", how="left").sort("time")
+        feats = feats.with_columns(pl.Series("book_age_s", book_age(files, feats["time"].dt.epoch("ms").to_numpy()))
+                                   .fill_nan(None))
         if "qc_trades_present" in feats.columns:
             # like the study's trade columns: no trade file for the hour means unknown, not zero
             trade_cols = [c for c in feats.columns if c.startswith(("eff_spread_bps", "trade_gap_cv_"))]

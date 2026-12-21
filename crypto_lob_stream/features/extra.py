@@ -161,8 +161,9 @@ def trade_bars(tr: pl.DataFrame, mids: pl.DataFrame, bar_s: int, outages: list, 
         pl.col("time").dt.epoch("us").alias("_us")).sort("_us")
     # strictly before the trade: a book message stamped the same instant may already show it
     j = tr.join_asof(mids.select((pl.col("time") + 1).alias("_us"), "mid").sort("_us"), on="_us", strategy="backward")
-    if outages:
-        a = np.array([x[0] for x in outages])
+    if outages:     # no mid once the silence had lasted OUTAGE_MS (known then; the rest only afterwards)
+        from .extended import OUTAGE_MS
+        a = np.array([x[0] + OUTAGE_MS for x in outages])
         b = np.array([x[1] for x in outages])
         ms = j["_us"].to_numpy() // 1000
         i = np.searchsorted(a, ms, side="right") - 1
@@ -277,7 +278,7 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
             for p0, minutes, x in pieces:
                 s0 = p0 + timedelta(seconds=1)
                 sec, m = book.replay(x, s0, s0 + timedelta(minutes=minutes), cfg, CHAIN_MODE.get(venue, 0))
-                out = in_outage(sec, outages)
+                out = in_outage(sec, outages, causal=True)
                 sec = sec.with_columns((pl.col("ok") & ~out).alias("ok"))
                 parts.append(second_bars(sec, bar_s))
                 g = sec.filter(pl.col("time").dt.epoch("s") % JUMP_STEP_S == 0).select(

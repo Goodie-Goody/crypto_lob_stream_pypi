@@ -232,7 +232,7 @@ def test_study_columns_unchanged_and_sides_add_up(tmp_path):
     want = pl.read_parquet(GOLD / "expected_features.parquet")
     assert f.columns[:len(want.columns)] == want.columns
     assert_same(f.select(want.columns), want)
-    assert f.columns[len(want.columns):] == ["qc_book_outage_s", *columns((60, 300, 900))]
+    assert f.columns[len(want.columns):] == ["qc_book_outage_s", *columns((60, 300, 900)), "book_age_s"]
     for k in (2, 5, 10):
         d = (f[f"bid_depth_{k}bps_mean"] + f[f"ask_depth_{k}bps_mean"] - f[f"book_depth_{k}bps_mean"]).abs().max()
         assert d < 1e-6 * f[f"book_depth_{k}bps_mean"].max()

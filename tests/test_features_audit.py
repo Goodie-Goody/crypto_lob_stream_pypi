@@ -269,3 +269,42 @@ def test_bybit_liquidations_are_kept_when_funding_is_still(tmp_path):
                           "close": [100.0] * 29, "quote_volume": [1e6] * 29})
     g = add_perp_columns(feats, str(tmp_path), "bybit_linear", "BTCUSDT", D, D, 60, (60, 300))
     assert g["qc_liq_known"].all()                     # open interest every 10 s shows the feed was up
+
+
+def _photos(seconds):
+    t = [T0 + timedelta(seconds=s) for s in range(1, seconds + 1)]
+    return pl.DataFrame({"time": t, "valid": [True] * seconds, "mid": [100.0] * seconds})
+
+
+def test_outage_blanking_uses_only_what_was_known_at_the_time():
+    from crypto_lob_stream.features.extended import _mark_outages
+    ms = lambda s: int((T0 + timedelta(seconds=s)).timestamp() * 1000)  # noqa: E731
+    p = _mark_outages(_photos(300), [(ms(10), ms(130)), (ms(200), ms(210))])
+    sec = lambda s: p.filter(pl.col("time") == T0 + timedelta(seconds=s)).row(0, named=True)  # noqa: E731
+    assert sec(40)["mid"] == 100.0 and sec(40)["_out"]       # 30 s into a silence: not yet known to be an outage
+    assert sec(71)["mid"] is None and not sec(71)["valid"]   # a minute in: known, blanked
+    assert sec(205)["mid"] == 100.0 and sec(205)["_out"]     # a short reconnect: only known afterwards
+    assert p["_out"].sum() == 120 + 10                       # the quality count still has every second
+
+
+def test_a_trade_keeps_its_mid_until_the_outage_was_known():
+    ms = lambda s: int((T0 + timedelta(seconds=s)).timestamp() * 1000)  # noqa: E731
+    tr = pl.DataFrame({"time": [T0 + timedelta(seconds=40), T0 + timedelta(seconds=100)], "price": [101.0, 101.0],
+                       "qty": [1.0, 1.0], "is_buyer_maker": [False, False]})
+    bars, _ = trade_bars(tr, pl.DataFrame({"time": [US], "mid": [100.0]}), 60, [(ms(10), ms(130))])
+    got = {r["time"]: r["_ev"] for r in bars.iter_rows(named=True)}
+    assert got[T0 + timedelta(seconds=60)] == 101.0          # 30 s in: priced
+    assert got[T0 + timedelta(seconds=120)] == 0.0           # 90 s in: no mid
+
+
+def test_book_age_is_the_time_since_the_last_message_before(tmp_path):
+    import numpy as np
+
+    from crypto_lob_stream.features.extended import book_age
+    ms = lambda s: int((T0 + timedelta(seconds=s)).timestamp() * 1000)  # noqa: E731
+    f1, f2 = tmp_path / "a.parquet", tmp_path / "b.parquet"
+    pl.DataFrame({"event_time": [ms(5), ms(10), ms(30)]}).write_parquet(f1)
+    pl.DataFrame({"event_time": [ms(100), ms(150)]}).write_parquet(f2)
+    age = book_age([str(f1), str(f2)], np.array([ms(1), ms(10), ms(60), ms(100), ms(120), ms(200)]))
+    assert np.isnan(age[0])
+    assert age[1:].tolist() == [5.0, 30.0, 70.0, 20.0, 50.0]  # strictly before: at 10 s the 10 s message isn't seen
