@@ -83,8 +83,9 @@ def test_taken_names_get_the_next_free_dup(gcs):
 
 def test_no_temp_file_is_left_behind(gcs, tmp_path, monkeypatch):
     monkeypatch.setattr(writers.tempfile, "tempdir", str(tmp_path))
-    writers.write_gcs([{"bad": "row"}], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "t",
-                      fallback_dir=str(tmp_path / "fb"))
+    # a row the schema can't hold: the serialisation-failure path
+    assert writers.write_gcs([{**ROW, "trade_id": 2 ** 64}], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "t",
+                             fallback_dir=str(tmp_path / "fb")) is True
     writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", "t")
     assert not list(tmp_path.glob("*.parquet"))
 
@@ -130,7 +131,10 @@ def test_startup_retries_do_not_wait(gcs, tmp_path, monkeypatch):
     gcs["fail"] = True
     for i in range(3):
         writers.write_gcs([ROW], TRADE_SCHEMA, "b", "trades", "okx", "BTC-USDT", f"t{i}", fallback_dir=str(tmp_path))
-    slept = []
+    slept, tried = [], []
     monkeypatch.setattr(writers.time, "sleep", slept.append)
+    real = writers._upload
+    monkeypatch.setattr(writers, "_upload", lambda *a, **k: (tried.append(a[3]), real(*a, **k))[1])
     writers.retry_gcs_fallbacks(str(tmp_path), "b")                  # still down: try each once, move on
     assert slept == [] and len(list(tmp_path.rglob("*.parquet"))) == 3
+    assert len(tried) == 3                                            # each was tried
