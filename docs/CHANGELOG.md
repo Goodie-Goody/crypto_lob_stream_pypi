@@ -21,6 +21,11 @@
 - **Binance Futures:** an error reply from the funding or open-interest poller is logged as an error, not taken for "no data". Depth updates without `pu` no longer look like gaps.
 - **Kraken:** the book checksum reads numbers written with an exponent (`1e-05`), and the trade subscription says "no snapshot" outright.
 - Times with other than 3 or 6 decimal places are read on Python 3.10 too.
+- **Rebuilding books (`reconstruct`)**, four fixes:
+  - A compacted snapshot file holds many snapshots; only the last one is used now. Before, older snapshots' levels were mixed in and old updates replayed on top.
+  - On exchanges that send only the top N levels (Kraken, Bybit, OKX), the book is cut to N after every update, as those exchanges ask. Cutting once per file let a level that fell out of view and came back in the same file reappear as a "ghost".
+  - Updates received before the snapshot are no longer replayed (except Binance's, whose REST snapshot races the stream: there, up to a minute before still counts, and the ids decide). After a sequence reset (Bybit restarting at 1), old updates with big ids used to be replayed over the new book.
+  - Files saved before the snapshot are skipped instead of read, so rebuilding the latest book of a long recording no longer reads every file since day one.
 
 ## 0.14.0
 

@@ -1,0 +1,93 @@
+"""Book rebuilding fixes from Gemini's audit of reconstruct.py."""
+from datetime import datetime, timezone
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+import importlib
+
+rc = importlib.import_module("crypto_lob_stream.reconstruct")
+from crypto_lob_stream.reconstruct import BookReconstructor, reconstruct
+from crypto_lob_stream.schemas import DEPTH_SCHEMA, SNAPSHOT_SCHEMA
+
+T0 = int(datetime(2026, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _snap(ts, uid, bids, ex, asset):
+    return [{"timestamp_ms": ts, "exchange": ex, "asset": asset, "side": "bid", "price": p,
+             "quantity": q, "last_update_id": uid} for p, q in bids]
+
+
+def _diff(ts, uid, price, qty, ex, asset):
+    return {"timestamp_ms": ts, "exchange_ts": ts, "exchange": ex, "asset": asset, "side": "bid", "price": price,
+            "quantity": qty, "first_update_id": uid, "last_update_id": uid}
+
+
+def _write(base, table, ex, asset, name, rows, schema):
+    out = base / table / ex / asset / f"{name}.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), out)
+
+
+def test_a_compacted_file_of_snapshots_uses_only_the_last(tmp_path):
+    ex, a = "binance", "BTCUSDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06", _snap(T0, 100, [(100.0, 5.0), (99.0, 1.0)], ex, a)
+           + _snap(T0 + 3_600_000, 500, [(100.0, 2.0)], ex, a), SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06", [_diff(T0 + 1, 101, 100.0, 9.0, ex, a)], DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {100.0: 2.0}
+
+
+def test_a_level_pushed_out_of_a_fixed_depth_does_not_come_back(tmp_path):
+    book = BookReconstructor(max_depth=2, exchange="kraken")
+    book.load_snapshot([{"side": "bid", "price": 100.0, "quantity": 1.0},
+                        {"side": "bid", "price": 99.0, "quantity": 1.0}])
+    book.apply_diffs([{"side": "bid", "price": 101.0, "quantity": 1.0},     # 99 drops out of the top 2
+                      {"side": "bid", "price": 101.0, "quantity": 0.0}])    # 101 goes: 99 must not reappear
+    assert book.bids == {100.0: 1.0}
+
+
+def test_binance_is_still_cut_once_per_batch():
+    book = BookReconstructor(max_depth=2, exchange="binance")      # its stream isn't limited to 1000
+    book.load_snapshot([{"side": "bid", "price": 100.0, "quantity": 1.0},
+                        {"side": "bid", "price": 99.0, "quantity": 1.0}])
+    book.apply_diffs([{"side": "bid", "price": 101.0, "quantity": 1.0},
+                      {"side": "bid", "price": 101.0, "quantity": 0.0}])
+    assert book.bids == {100.0: 1.0, 99.0: 1.0}
+
+
+def test_updates_from_before_a_sequence_reset_are_not_replayed(tmp_path):
+    ex, a = "bybit", "BTCUSDT"
+    snap_ts = T0 + 600_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(snap_ts, 1, [(60000.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001500", [
+        _diff(snap_ts - 1000, 500_001, 60000.0, 99.0, ex, a),     # before the reset
+        _diff(snap_ts + 1000, 2, 60000.0, 3.0, ex, a),            # after it
+    ], DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 3.0}
+
+
+def test_binance_still_replays_updates_received_just_before_its_rest_snapshot(tmp_path):
+    ex, a = "binance", "BTCUSDT"
+    snap_ts = T0 + 600_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(snap_ts, 100, [(100.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001500", [
+        _diff(snap_ts - 300, 101, 100.0, 7.0, ex, a),            # received first, but newer than the snapshot
+    ], DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {100.0: 7.0}
+
+
+def test_files_saved_long_before_the_snapshot_are_not_read(tmp_path, monkeypatch):
+    ex, a = "okx", "BTC-USDT"
+    for day in (1, 2, 3):
+        _write(tmp_path, "depth", ex, a, f"2026-06-0{day}-000500",
+               [_diff(T0 + (day - 1) * 86_400_000, day, 1.0, 1.0, ex, a)], DEPTH_SCHEMA)
+    snap_ts = T0 + 29 * 86_400_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-30-000000", _snap(snap_ts, 10, [(100.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    read = []
+    real = rc.pq.read_table
+    monkeypatch.setattr(rc.pq, "read_table", lambda p, *x, **k: (read.append(str(p)), real(p, *x, **k))[1])
+    reconstruct(str(tmp_path), ex, a)
+    assert not any("/depth/" in p for p in read)

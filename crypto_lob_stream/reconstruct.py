@@ -1,7 +1,17 @@
 """
 Reconstruct a live book from a snapshot and a stream of depth diffs.
+
+Why books are cut to a depth ("pruning"): most exchanges send only the top N levels
+(Kraken 100, Bybit 50 or 200, OKX 400). When a level is pushed below the top N, the exchange
+stops sending updates for it, and does not say it was removed. Kept, such a level would be
+stale, and would come back into view as a "ghost" when the price returns. So on those
+exchanges the book is cut to N after every update, exactly as the exchanges tell clients to
+do. Binance's stream is not limited (the 1000 is what our snapshot asks for), so there the
+book is cut once per batch, only to stop it growing without end.
 """
 
+import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import warnings
@@ -41,6 +51,17 @@ DEFAULT_MAX_DEPTH: Dict[str, Optional[int]] = {
     "okx_swap": 400,
     "coinbase": None,
 }
+
+# Exchanges that send only the top N levels and drop the rest without saying so:
+# their books are cut to N after every single update.
+FIXED_DEPTH = {"kraken", "bybit", "bybit_linear", "okx", "okx_swap"}
+
+# Exchanges whose snapshot comes from a REST request racing the live stream: updates
+# received up to this long before the snapshot can still be newer than it.
+REST_SNAPSHOT = {"binance", "binance_futures"}
+REST_RACE_MS = 60_000
+
+_FLUSH_NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})")
 
 # Every depth this package has ever subscribed to, where it changed.
 SUBSCRIBED_DEPTHS: Dict[str, Tuple[int, ...]] = {"kraken": (25, 100), "bybit_linear": (50, 200)}
@@ -83,6 +104,8 @@ class BookReconstructor:
         # warning in top() name the actual exchange. Not required when
         # using BookReconstructor directly with your own rows.
         self.exchange = exchange
+        # cut after every update on exchanges that drop levels past their depth unannounced
+        self.cut_each_update = exchange in FIXED_DEPTH
         self.bids: Dict[float, float] = {}
         self.asks: Dict[float, float] = {}
 
@@ -104,12 +127,14 @@ class BookReconstructor:
             book.pop(price, None)
         else:
             book[price] = quantity
+            if self.cut_each_update and self.max_depth is not None and len(book) > self.max_depth:
+                del book[min(book) if side == "bid" else max(book)]     # the level pushed out
 
     def apply_diffs(self, rows) -> None:
-        """Apply a batch of diff rows (already sorted by last_update_id),
-        then prune once at the end of the batch -- pruning after every
-        single row instead of once per batch is unnecessary work and
-        produces the identical final result either way."""
+        """Apply a batch of diff rows (already sorted by last_update_id), then
+        prune. On fixed-depth exchanges (FIXED_DEPTH) each row is already cut as
+        it is applied: cutting only at the end would let a level that fell out
+        of the top N and came back in the same batch survive as a ghost."""
         for r in rows:
             self.apply_diff(r["side"], float(r["price"]), float(r["quantity"]))
         self._prune()
@@ -204,9 +229,13 @@ def reconstruct(
     snapshot_rows = snapshot_table.to_pylist()
     if not snapshot_rows:
         raise ValueError(f"Snapshot file {snapshot_files[-1]} is empty.")
-    snapshot_anchor_id, snapshot_ts = snapshot_rows[0]["last_update_id"], snapshot_rows[0]["timestamp_ms"]
+    # A compacted file holds many snapshots one after another: use only the last one.
+    last = snapshot_rows[-1]
+    snapshot_rows = [r for r in snapshot_rows
+                     if r["timestamp_ms"] == last["timestamp_ms"] and r["last_update_id"] == last["last_update_id"]]
+    snapshot_anchor_id, snapshot_ts = last["last_update_id"], last["timestamp_ms"]
     if max_depth is ...:
-        sides = [r["side"] for r in snapshot_rows if r["last_update_id"] == snapshot_rows[-1]["last_update_id"]]
+        sides = [r["side"] for r in snapshot_rows]
         max_depth = captured_depth(exchange, max(sides.count("bid"), sides.count("ask")))
 
     book = BookReconstructor(max_depth=max_depth, exchange=exchange)
@@ -214,13 +243,22 @@ def reconstruct(
 
     # Is the snapshot stamped by our clock? Always on Coinbase; on Kraken only if its own time was missing.
     our_clock = exchange == "coinbase" or (exchange == "kraken" and snapshot_anchor_id == snapshot_ts)
+    # Only updates received after the snapshot can follow it. A REST snapshot races the live
+    # stream, so updates received a little before it may still be newer (their ids say which).
+    # Without this, updates from before a sequence reset (Bybit restarting at 1) were replayed
+    # on top of the new book.
+    earliest = snapshot_ts - (REST_RACE_MS if exchange in REST_SNAPSHOT else 0)
     last_ts, started, clock_set_back = 0, False, False
     for f in sorted(depth_dir.glob("*.parquet")):
+        flushed = _flush_time_ms(f)
+        if not our_clock and flushed is not None and flushed < earliest:
+            continue            # saved before the snapshot: nothing in it can come after
         rows = pq.read_table(str(f)).to_pylist()
         if our_clock:
             # The updates carry the exchange's time and the snapshot ours, so the ids can't
             # be compared. Replay in the order received, which is the order of the rows,
-            # from the first one that either clock puts after the snapshot.
+            # from the first one that either clock puts after the snapshot. (Both clocks are
+            # used on purpose: if ours was set back, the exchange's still shows what is new.)
             received = []
             for r in rows:
                 ts = r["timestamp_ms"]
@@ -235,9 +273,9 @@ def reconstruct(
             # Its ids are times in milliseconds: an update can share the snapshot's, so keep
             # it (sizes are absolute, applying one twice is harmless). Rows are already in
             # the order received.
-            rows = [r for r in rows if r["last_update_id"] >= snapshot_anchor_id]
+            rows = [r for r in rows if r["timestamp_ms"] >= earliest and r["last_update_id"] >= snapshot_anchor_id]
         else:
-            rows = [r for r in rows if r["last_update_id"] > snapshot_anchor_id]
+            rows = [r for r in rows if r["timestamp_ms"] >= earliest and r["last_update_id"] > snapshot_anchor_id]
             rows.sort(key=lambda r: r["last_update_id"])
         if rows:
             book.apply_diffs(rows)
@@ -248,3 +286,12 @@ def reconstruct(
             f"sends no sequence ids, so it isn't certain which updates came after the snapshot. "
             f"Some price levels may be wrong.", UserWarning, stacklevel=2)
     return book
+
+
+def _flush_time_ms(path: Path) -> Optional[int]:
+    """When a LOBStreamer flush file was written, from its name (UTC), or None for other
+    names (compacted files), which are always read."""
+    m = _FLUSH_NAME.match(path.stem)
+    if not m:
+        return None
+    return int(datetime(*map(int, m.groups()), tzinfo=timezone.utc).timestamp() * 1000)
