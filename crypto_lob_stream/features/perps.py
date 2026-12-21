@@ -30,10 +30,11 @@ from ._maic.timegrid import seconds_to_bars
 
 MAX_AGE_S = 3600             # carry the last funding / open-interest value at most this long
 LIVE_S = 600                 # a message this recent shows the liquidation feed was up
-# The table that shares a connection with liquidations and is sent all the time. Bybit's
-# open interest is only sent when it changes, so its funding (mark price, about once a
-# second, same connection) shows the feed was up.
-LIVE_TABLE = {"binance_futures": "funding", "bybit_linear": "funding", "okx_swap": "open_interest"}
+# Tables that share a connection with liquidations: a recent row in any of them shows the
+# feed was up. Bybit sends funding and open interest only when they change, so either one.
+LIVE_TABLE = {"binance_futures": ("funding",), "bybit_linear": ("funding", "open_interest"),
+              "okx_swap": ("open_interest",)}
+AGE_COL = {"funding": "qc_funding_age_s", "open_interest": "qc_oi_age_s"}
 
 
 def _read(raw_root: str, venue: str, table: str, sym: str, start: date, end: date) -> pl.DataFrame:
@@ -74,8 +75,8 @@ def add_perp_columns(feats: pl.DataFrame, raw_root: str, venue: str, sym: str, s
         pl.col("open_interest").alias("oi_base"),
         pl.coalesce("open_interest_value", pl.col("open_interest") * price).alias("oi_quote"))
 
-    live = "qc_funding_age_s" if LIVE_TABLE[venue] == "funding" else "qc_oi_age_s"
-    g = g.with_columns((pl.col(live) <= LIVE_S).fill_null(False).alias("qc_liq_known"))
+    live = pl.any_horizontal([(pl.col(AGE_COL[t]) <= LIVE_S).fill_null(False) for t in LIVE_TABLE[venue]])
+    g = g.with_columns(live.alias("qc_liq_known"))
     bar_ms, liq = bar_seconds * 1000, tables["liquidations"]
     names = [f"liq_{p}_{k}" for p in ("long", "short") for k in ("quote", "n")]
     if liq.is_empty():

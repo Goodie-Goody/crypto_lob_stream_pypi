@@ -141,7 +141,7 @@ def test_continuing_a_month_does_not_reread_last_months_trades(monkeypatch):
     state = types.SimpleNamespace(bids={}, asks={}, bids_t={}, asks_t={}, valid=True, last_final_id=None,
                                   heal_until_us=-1, expected_hour=None)
     tail = pl.DataFrame({"time": [datetime(2026, 10, 31, 23, 59, tzinfo=UTC)]})
-    with pytest.raises(FileNotFoundError):                       # no files at all: fine, we only look at what it asked for
+    with pytest.raises(extra.NoBook):                            # no files at all: fine, we only look at what it asked for
         extra.build_extra("r", "binance", "BTCUSDT", date(2026, 11, 1), date(2026, 11, 30), CFG, set(), state, [], tail)
     assert ("trades", date(2026, 11, 1)) in asked and ("trades", date(2026, 10, 31)) not in asked
 
@@ -194,3 +194,78 @@ def test_an_empty_side_on_a_replays_first_message_ends_the_carried_mid():
                    "first_update_id": [2], "final_update_id": [2], "prev_final_update_id": [None]})
     _, m1 = book.replay(hour1, T(3601), T(7200), CFG, 0)
     assert m1.height and m1["mid"].to_list()[-1] is None    # the next hour starts by ending last hour's mid
+
+
+def test_a_trusted_mid_comes_back_when_healing_ends_between_messages():
+    T = lambda s: T0 + timedelta(seconds=s)  # noqa: E731
+    rows = pl.DataFrame({"time": [T(1), T(1), T(10), T(40)], "event_type": ["snapshot", "snapshot", "update", "update"],
+                         "side": ["bid", "ask", "bid", "bid"], "price": [99.0, 101.0, 98.0, 97.0],
+                         "qty": [1.0, 1.0, 1.0, 1.0], "first_update_id": [None, None, 5, 6],
+                         "final_update_id": [1, 1, 5, 6], "prev_final_update_id": [None, None, None, None]},
+                        schema_overrides={"first_update_id": pl.Int64, "prev_final_update_id": pl.Int64}).with_columns(
+        pl.col("time").dt.replace_time_zone("UTC").dt.cast_time_unit("us"))
+    _, mids = Book().replay(rows, T(1), T(60), CFG, 0)        # ids jump at 10 s: healing until 30 s
+    at = lambda s: mids.filter(pl.col("time") < int(T(s).timestamp() * 1e6)).tail(1)["mid"][0]  # noqa: E731
+    assert at(20) is None                                     # still healing
+    assert at(31) == 100.0                                    # healed at 30 s, before the next message at 40 s
+
+
+def test_a_failed_trade_file_read_is_an_error_not_an_empty_month(tmp_path, monkeypatch):
+    from crypto_lob_stream.features import extended, extra
+    _as_venue(tmp_path / "cap", "binance_futures")
+    _build(tmp_path / "x", tmp_path / "cap", SERIES["binance_futures"], D, D)
+    job = {"sid": SERIES["binance_futures"], "ym": "2025-07", "prev_ym": "2025-06", "raw_root": str(tmp_path / "x"),
+           "data_root": str(tmp_path / "y"), "first": D.isoformat(), "last": D.isoformat(),
+           "features": {"bar_seconds": 60, "windows_s": (60, 300, 900)},
+           "out": str(next((tmp_path / "x").rglob("features/**/2025-07.parquet")))}
+
+    def gone(*a, **k):
+        raise FileNotFoundError("a trade file went missing")
+    monkeypatch.setattr(extra, "build_extra", gone)
+    res = extended.add_extra(job, {"status": "ok", "seconds": 0.0})
+    assert res["status"] == "error" and "a trade file went missing" in res["detail"]
+    assert not (tmp_path / "y" / "extra_state").exists()     # not marked done
+
+
+def test_a_month_without_order_books_leaves_a_marker_that_reads_back(tmp_path):
+    _month_end_capture(tmp_path / "cap", books=False)
+    from crypto_lob_stream.export import run_export
+    run_export(tmp_path / "cap", tmp_path / "x", ["binance.BTCUSDT"], date(2026, 10, 30), date(2026, 11, 1))
+    build_features(str(tmp_path / "x"), str(tmp_path / "x"), ["binance.BTCUSDT"],
+                   date(2026, 10, 31), date(2026, 10, 31), log=None)
+    marker = next((tmp_path / "x").rglob("extra_state/**/2026-10.parquet"))
+    assert pl.read_parquet(marker).schema == {"time": pl.Datetime("us", "UTC")}
+
+
+def test_a_trade_stamped_after_midnight_counts_in_the_next_month(tmp_path):
+    cut = int(datetime(2026, 11, 1, tzinfo=UTC).timestamp() * 1000)
+    spill = {"timestamp_ms": pl.lit(cut - 50), "exchange_ts": pl.lit(cut + 100), "trade_id": pl.lit(10**12),
+             "price": pl.col("price") * 1.01}
+    _month_end_capture(tmp_path / "c1", spill)
+    _month_end_capture(tmp_path / "c0")
+    bar = datetime(2026, 11, 1, 0, 1, tzinfo=UTC)
+    with_it = _build(tmp_path / "a", tmp_path / "c1", "binance.BTCUSDT", date(2026, 10, 31), date(2026, 11, 1))
+    without = _build(tmp_path / "b", tmp_path / "c0", "binance.BTCUSDT", date(2026, 10, 31), date(2026, 11, 1))
+    a = with_it.filter(pl.col("time") == bar)["eff_spread_bps"][0]
+    b = without.filter(pl.col("time") == bar)["eff_spread_bps"][0]
+    assert a is not None and a != b                           # the trade is in November's first bar
+
+
+def test_bybit_liquidations_are_kept_when_funding_is_still(tmp_path):
+    ms = lambda m, s=0: int((datetime(2025, 7, 1, 0, m, s, tzinfo=UTC)).timestamp() * 1000)  # noqa: E731
+    base = tmp_path / "raw" / "bybit_linear"
+    tables = {
+        "funding": pl.DataFrame({"timestamp_ms": [ms(0)], "funding_rate": [1e-4], "mark_price": [100.0]}),
+        "open_interest": pl.DataFrame({"timestamp_ms": [ms(0) + i * 10_000 for i in range(180)],
+                                       "open_interest": [5.0] * 180, "open_interest_value": [500.0] * 180}),
+        "liquidations": pl.DataFrame({"timestamp_ms": [ms(15, 10)], "exchange_ts": [ms(15, 10)], "price": [100.0],
+                                      "quantity": [50.0], "position": ["long"]}),
+    }
+    for name, df in tables.items():
+        p = base / name / "BTCUSDT" / "2025-07-01.parquet"
+        p.parent.mkdir(parents=True)
+        df.write_parquet(p)
+    feats = pl.DataFrame({"time": [datetime(2025, 7, 1, 0, m, tzinfo=UTC) for m in range(1, 30)],
+                          "close": [100.0] * 29, "quote_volume": [1e6] * 29})
+    g = add_perp_columns(feats, str(tmp_path), "bybit_linear", "BTCUSDT", D, D, 60, (60, 300))
+    assert g["qc_liq_known"].all()                     # open interest every 10 s shows the feed was up
