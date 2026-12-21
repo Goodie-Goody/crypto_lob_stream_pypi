@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import signal
 import json
 import logging
@@ -892,18 +893,17 @@ class LOBStreamer:
             return
         batches = self._take_batches()
         if batches:
-            write = asyncio.ensure_future(asyncio.to_thread(self._write_batches, batches, self._flush_ts()))
-            try:
-                counts, failed = await asyncio.shield(write)
-            except asyncio.CancelledError:
-                # Stopping while a write is under way: let it finish and put back what failed,
-                # so the final flush on shutdown retries it rather than losing it.
-                counts, failed = await write
-                self._requeue(failed)
-                self._report(counts)
-                raise
+            # A plain executor future, not a Task: on Python 3.10, Ctrl+C cancels every Task at
+            # once, and cancelling this one would drop the batches it was writing.
+            write = asyncio.get_running_loop().run_in_executor(
+                None, functools.partial(self._write_batches, batches, self._flush_ts()))
+            counts, failed, stopping = await _finish(write, batches)
             self._requeue(failed)
             self._report(counts)
+            if stopping:
+                # Stopping while a write was under way: it was finished and what failed put
+                # back, so the final flush on shutdown retries it rather than losing it.
+                raise asyncio.CancelledError
         self._last_flush = now
 
     # ── Main loop ─────────────────────────────────────────────────────────────
@@ -1226,19 +1226,33 @@ class LOBStreamer:
             await asyncio.gather(*tasks)
         finally:
             heartbeat_task.cancel()
-            try:
-                await heartbeat_task
-            except asyncio.CancelledError:
-                pass
+            # Wait for the heartbeat's last write even if we are cancelled again meanwhile
+            # (a second signal), so the final flush below never races it.
+            while not heartbeat_task.done():
+                try:
+                    await asyncio.shield(heartbeat_task)
+                except asyncio.CancelledError:
+                    pass
             self._flush(force=True)
+            try:
+                asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
 
     def _stop_on_sigterm(self):
         """Treat SIGTERM (systemd stop, docker stop, kill) like Ctrl+C: stop the feeds and
         save what is still buffered. Without this, every stop or restart lost up to
         flush_interval seconds of data."""
-        main = asyncio.current_task()
+        main, fired = asyncio.current_task(), []
+
+        def on_sigterm():
+            if fired:           # already stopping: a second SIGTERM must not cut the final save short
+                logger.warning("SIGTERM again: still saving the buffer, please wait")
+                return
+            fired.append(1)
+            main.cancel()
         try:
-            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main.cancel)
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, on_sigterm)
         except (NotImplementedError, RuntimeError, ValueError):
             pass    # Windows, or not the main thread: only Ctrl+C stops cleanly there
 
@@ -1260,3 +1274,18 @@ class LOBStreamer:
             _run_loop(self._stream())
         except (KeyboardInterrupt, asyncio.CancelledError):
             logger.info("Stopped. Final buffers flushed.")
+
+
+async def _finish(write, batches):
+    """(counts, failed, stopping): wait for a write running in a worker thread to end, even if
+    the waiting task is cancelled, any number of times, in the meantime. stopping is True if
+    it was. If the write never started, every batch counts as failed (to be retried)."""
+    stopping = False
+    while True:
+        try:
+            counts, failed = await asyncio.shield(write)
+            return counts, failed, stopping
+        except asyncio.CancelledError:
+            stopping = True
+            if write.cancelled():
+                return {}, batches, True

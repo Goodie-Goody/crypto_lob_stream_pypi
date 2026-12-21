@@ -6,6 +6,7 @@
 
 - **Stopping the recorder no longer loses data.** `systemctl stop`, `docker stop` and `kill` send SIGTERM, which nothing handled, so the last flush never ran and every stop or restart lost up to `flush_interval` seconds of rows. SIGTERM now stops it the same way as Ctrl+C, saving everything buffered.
 - A write still under way when the recorder stops is finished, and anything that failed is retried by the final flush instead of being dropped.
+- A second SIGTERM while it is saving is logged and ignored instead of cutting the save short, and Ctrl+C on Python 3.10 (which cancels every task at once) no longer drops a write under way. The SIGTERM handler is removed when `run()` returns.
 - Flushing uses a steady clock, so the computer's clock being set back no longer delays it.
 - **A stale snapshot after a gap no longer starts a loop.** On Binance, a resync snapshot older than the live stream rewound the sequence, so every later update looked like a gap and fetched another snapshot. The live position is now kept, and only one resync runs at a time per asset.
 - **One unreadable message or reply no longer drops a connection or stops the recorder.** It is skipped and logged (once a minute per exchange). Before, a bad reply from the open-interest or funding poller stopped every feed in the process.
