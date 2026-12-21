@@ -137,8 +137,10 @@ class Exchange(ABC):
         if raw.get("success") is False:                                        # Kraken v2, Bybit
             return str(raw.get("error") or raw.get("ret_msg") or "request rejected")
         err = raw.get("error")
-        if isinstance(err, dict):                                              # Binance
+        if isinstance(err, dict):                                              # Binance WebSocket API
             return f"{err.get('code', '')} {err.get('msg', '')}".strip() or "error"
+        if "code" in raw and "msg" in raw and "data" not in raw and str(raw["code"]) != "0":
+            return f"{raw['code']} {raw['msg']}".strip()                       # Binance streams, OKX notices
         return None
 
     # -- Socket-delivered snapshots ---------------------------------------

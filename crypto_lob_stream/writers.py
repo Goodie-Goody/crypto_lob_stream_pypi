@@ -42,12 +42,13 @@ def write_local(records, schema, output_dir, prefix, exchange, asset, ts_str):
     tmp = out_path.with_name(f".{ts_str}.{uuid.uuid4().hex}.tmp")
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        table = _to_table(records, schema, Path(output_dir), prefix, exchange, asset, ts_str)
-        if table is None:
-            return True                     # every row was unreadable; they were set aside
-        pq.write_table(table, str(tmp), compression="snappy")
-        out_path = _publish(tmp, out_path)
-        logger.info(f"Wrote {len(records):,} records -> {out_path}")
+        table, bad = _to_table(records, schema)
+        if table is not None:
+            pq.write_table(table, str(tmp), compression="snappy")
+            out_path = _publish(tmp, out_path)
+            logger.info(f"Wrote {table.num_rows:,} records -> {out_path}")
+        if bad:     # only once the good rows are saved: a failed write is retried whole
+            _set_aside(bad, Path(output_dir), prefix, exchange, asset, ts_str)
         return True
     except Exception as e:
         logger.error(f"Local write failed for {out_path}: {e}")
@@ -59,27 +60,46 @@ def write_local(records, schema, output_dir, prefix, exchange, asset, ts_str):
             pass
 
 
-def _to_table(records, schema, output_dir, prefix, exchange, asset, ts_str):
-    """The records as a table. Rows that don't fit the schema (a value too big, the wrong type)
-    are set aside in {output_dir}/_unwritable/... as JSON lines, with an error logged, so one
-    bad row can't block the rest of its table from ever being saved."""
+def _to_table(records, schema):
+    """(table of the rows that fit the schema or None, rows that don't). Rows that don't
+    fit (a value too big, the wrong type) are found by halving, so one bad row in a
+    batch of 200,000 costs about 18 conversions, not 200,000. If no single row is to
+    blame, the original error is raised."""
     try:
-        return pa.Table.from_pylist(records, schema=schema)
-    except (pa.ArrowException, TypeError, ValueError, OverflowError):
-        pass
-    good, bad = [], []
-    for r in records:
+        return pa.Table.from_pylist(records, schema=schema), []
+    except (pa.ArrowException, TypeError, ValueError, OverflowError) as e:
+        first = e
+
+    def split(rows):
         try:
-            pa.Table.from_pylist([r], schema=schema)
-            good.append(r)
+            return [pa.Table.from_pylist(rows, schema=schema)], []
         except (pa.ArrowException, TypeError, ValueError, OverflowError):
-            bad.append(r)
-    side = Path(output_dir) / "_unwritable" / prefix / exchange / asset / f"{ts_str}.{uuid.uuid4().hex[:8]}.jsonl"
+            if len(rows) == 1:
+                return [], rows
+            mid = len(rows) // 2
+            (g1, b1), (g2, b2) = split(rows[:mid]), split(rows[mid:])
+            return g1 + g2, b1 + b2
+
+    good, bad = split(records)
+    if not bad:
+        raise first
+    table = pa.concat_tables(good) if good else None
+    return table, bad
+
+
+def _set_aside(bad, output_dir, prefix, exchange, asset, ts_str):
+    """Rows that don't fit the schema, kept as JSON lines in {output_dir}/_unwritable/...,
+    with an error logged, so they can't block the rest of their table from being saved."""
+    side = Path(output_dir) / "_unwritable" / prefix / exchange / asset / f"{ts_str}.jsonl"
     side.parent.mkdir(parents=True, exist_ok=True)
-    side.write_text("".join(json.dumps(r, default=str) + "\n" for r in bad))
+    tmp = side.with_name(f".{side.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text("".join(json.dumps(r, default=str) + "\n" for r in bad))
+        side = _publish(tmp, side)
+    finally:
+        tmp.unlink(missing_ok=True)
     logger.error(f"{len(bad):,} {prefix} rows for {exchange}/{asset} did not fit the schema and were "
                  f"set aside in {side}")
-    return pa.Table.from_pylist(good, schema=schema) if good else None
 
 
 def _publish(tmp, path):
@@ -108,7 +128,7 @@ def _publish(tmp, path):
                     f"is lost, but this should not happen and is worth investigating."
                 )
             n += 1
-            path = wanted.with_name(f"{wanted.stem}_dup{n}.parquet")
+            path = wanted.with_name(f"{wanted.stem}_dup{n}{wanted.suffix}")
 
 
 # ── GCS writer ────────────────────────────────────────────────────────────────
@@ -158,7 +178,12 @@ def write_gcs(records, schema, bucket_name, prefix, exchange, asset, ts_str, fal
             fallback_path = Path(fallback_dir) / rel
             try:
                 fallback_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(tmp_path, fallback_path)
+                part = fallback_path.with_name(f".{fallback_path.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    shutil.copy(tmp_path, part)
+                    fallback_path = _publish(part, fallback_path)      # never over an earlier one
+                finally:
+                    part.unlink(missing_ok=True)
                 logger.info(f"Fallback saved: {fallback_path} (uploaded on the next start)")
                 return True
             except Exception as fe:
@@ -176,14 +201,17 @@ def _is_precondition_failure(exc) -> bool:
     # when if_generation_match's condition isn't met. Checked by status code and message
     # rather than the class, which has moved between versions.
     code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
-    return code == 412 or "412" in str(exc) or "conditionNotMet" in str(exc)
+    return code == 412 or "conditionNotMet" in str(exc)        # never by "412" anywhere in the text
 
 
-def _upload(gcs, bucket_name, local_path, rel, n_rows=None) -> bool:
+MAX_DUPS = 20
+
+
+def _upload(gcs, bucket_name, local_path, rel, n_rows=None, attempts=MAX_RETRY_ATTEMPTS) -> bool:
     """Upload one file to rel, never over an existing object. True when uploaded."""
     stem, dup, attempt = rel[: -len(".parquet")], 0, 0
     blob_path = rel
-    while attempt < MAX_RETRY_ATTEMPTS:
+    while attempt < attempts:
         try:
             gcs.Client().bucket(bucket_name).blob(blob_path).upload_from_filename(
                 str(local_path), if_generation_match=0)
@@ -191,7 +219,7 @@ def _upload(gcs, bucket_name, local_path, rel, n_rows=None) -> bool:
             logger.info(f"Uploaded {rows}-> gs://{bucket_name}/{blob_path}")
             return True
         except Exception as e:
-            if _is_precondition_failure(e):
+            if _is_precondition_failure(e) and dup < MAX_DUPS:
                 dup += 1                        # a taken name is not a failed attempt
                 logger.error(f"COLLISION: gs://{bucket_name}/{blob_path} already exists. Uploading to "
                              f"{stem}_dup{dup}.parquet instead, so nothing is overwritten; this is worth "
@@ -199,8 +227,8 @@ def _upload(gcs, bucket_name, local_path, rel, n_rows=None) -> bool:
                 blob_path = f"{stem}_dup{dup}.parquet"
                 continue
             attempt += 1
-            logger.warning(f"GCS attempt {attempt}/{MAX_RETRY_ATTEMPTS} failed for {blob_path}: {e}")
-            if attempt < MAX_RETRY_ATTEMPTS:
+            logger.warning(f"GCS attempt {attempt}/{attempts} failed for {blob_path}: {e}")
+            if attempt < attempts:
                 time.sleep(2 ** attempt)
     return False
 
@@ -211,8 +239,12 @@ def _emergency_json_fallback(records, fallback_dir, prefix, exchange, asset, ts_
     try:
         path = Path(fallback_dir) / "_json" / prefix / exchange / asset / f"{ts_str}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(records, f, default=str)
+        part = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            part.write_text(json.dumps(records, default=str))
+            path = _publish(part, path)
+        finally:
+            part.unlink(missing_ok=True)
         logger.error(f"Rows that could not be made into Parquet were saved as JSON: {path}")
         return True
     except Exception as e:
@@ -246,7 +278,9 @@ def retry_gcs_fallbacks(fallback_dir, bucket_name):
             logger.error(f"Can't tell where fallback file {f} belongs; left in place.")
             continue
         try:
-            if _upload(gcs, bucket_name, f, rel):
+            # one try each, no waiting: this runs before any feed connects, and a file
+            # that fails now is simply tried again next start
+            if _upload(gcs, bucket_name, f, rel, attempts=1):
                 f.unlink()
         except Exception as e:
             logger.error(f"Re-upload of {f} failed: {e}")
@@ -256,10 +290,11 @@ def _fallback_blob_path(rel: Path):
     """The bucket path a fallback file belongs at, or None if its name can't be read."""
     if len(rel.parts) >= 4:
         return rel.as_posix()
-    if len(rel.parts) != 1:
+    if len(rel.parts) > 2:
         return None
+    # 0.14.0 and earlier: one flat name, except Kraken's, where BTC/USD made one folder
     from .exchanges import _EXCHANGES as EXCHANGES
-    stem = rel.stem
+    stem = rel.as_posix()[: -len(".parquet")]
     for prefix in sorted(_TABLES, key=len, reverse=True):
         if not stem.startswith(prefix + "_"):
             continue

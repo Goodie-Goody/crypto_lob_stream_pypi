@@ -19,27 +19,27 @@ def test_a_stale_resync_snapshot_does_not_start_a_loop_of_false_gaps(tmp_path):
     exch = s.feeds[0].exchange
     fetches = []
 
-    async def slow_old_snapshot(e, asset):
+    async def slow_snapshot(e, asset):
         fetches.append(1)
         await asyncio.sleep(0.05)       # the live stream moves on meanwhile
+        uid = 125 if len(fetches) == 1 else 200     # first too old to cover the gap, then newer
         return [{**r, "exchange": e.name} for r in
-                e.parse_snapshot(asset, {"lastUpdateId": 125, "bids": [["1", "1"]], "asks": [["2", "1"]]})]
+                e.parse_snapshot(asset, {"lastUpdateId": uid, "bids": [["1", "1"]], "asks": [["2", "1"]]})]
 
-    s._get_snapshot = slow_old_snapshot
+    s._get_snapshot = slow_snapshot
 
     async def run():
         s._check_gap(exch, "BTCUSDT", 100, 120)
         s._check_gap(exch, "BTCUSDT", 130, 135)           # one real gap
-        for lo in range(136, 236, 10):                    # then a contiguous stream
+        for lo in range(136, 436, 10):                    # then a contiguous stream
             s._check_gap(exch, "BTCUSDT", lo, lo + 9)
-            await asyncio.sleep(0.01)
-        await asyncio.sleep(0.1)
-        for lo in range(236, 336, 10):
-            s._check_gap(exch, "BTCUSDT", lo, lo + 9)
+            await asyncio.sleep(0.05)
 
     asyncio.run(run())
-    assert len(s._gap_buffer["binance:BTCUSDT"]) == 1
-    assert len(fetches) == 1
+    assert len(s._gap_buffer["binance:BTCUSDT"]) == 1             # no false gaps after it
+    assert len(fetches) == 2                                        # the too-old snapshot was asked for again
+    saved = list((tmp_path / "snapshots" / "binance" / "BTCUSDT").glob("*.parquet"))
+    assert len(saved) == 1                                          # and only the usable one saved
 
 
 def test_only_one_resync_at_a_time(tmp_path):
@@ -137,3 +137,63 @@ def test_max_buffer_rows_caps_a_buffer_that_keeps_failing(tmp_path):
     buf = {"binance:BTCUSDT": [{"n": i} for i in range(4)]}
     s._requeue([(buf, "binance:BTCUSDT", [{"n": -i} for i in range(3, 0, -1)], None, "trades")])
     assert [r["n"] for r in buf["binance:BTCUSDT"]] == [-1, 0, 1, 2, 3]     # oldest dropped, newest kept
+
+
+def test_bad_rows_are_found_quickly_and_set_aside_only_once_saved(tmp_path, monkeypatch):
+    good = {"timestamp_ms": 1, "exchange_ts": 1, "exchange": "bybit", "asset": "BTCUSDT",
+            "trade_id": 1, "price": 1.0, "quantity": 1.0, "buyer_maker": True}
+    rows = [dict(good) for _ in range(20_000)] + [{**good, "trade_id": 2 ** 64}]
+    import types
+    calls, pa = [], writers.pa
+    counting = types.SimpleNamespace(
+        Table=types.SimpleNamespace(from_pylist=lambda r, **k: (calls.append(1), pa.Table.from_pylist(r, **k))[1]),
+        ArrowException=pa.ArrowException, concat_tables=pa.concat_tables)
+    monkeypatch.setattr(writers, "pa", counting)
+    real_write = writers.pq.write_table
+    monkeypatch.setattr(writers.pq, "write_table", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    for _ in range(3):                                                # the save keeps failing...
+        assert writers.write_local(rows, TRADE_SCHEMA, str(tmp_path), "trades", "bybit", "BTCUSDT", "t") is False
+    assert not list(tmp_path.rglob("*.jsonl"))                         # ...so nothing set aside yet
+    assert len(calls) < 3 * 60                                         # halving, not one call per row
+    monkeypatch.setattr(writers.pq, "write_table", real_write)
+    assert writers.write_local(rows, TRADE_SCHEMA, str(tmp_path), "trades", "bybit", "BTCUSDT", "t")
+    assert len(list(tmp_path.rglob("*.jsonl"))) == 1
+
+
+def test_a_new_connections_snapshot_is_anchored_on_even_after_a_reset(tmp_path):
+    s = streamer(tmp_path)
+    exch = s.feeds[0].exchange
+    s._last_update_id["binance:BTCUSDT"] = 5000                      # the old connection
+    s._reanchor.add("binance:BTCUSDT")                               # what a disconnect does
+
+    async def snap(e, asset):
+        return [{**r, "exchange": e.name} for r in
+                e.parse_snapshot(asset, {"lastUpdateId": 50, "bids": [["1", "1"]], "asks": [["2", "1"]]})]
+
+    s._get_snapshot = snap
+    asyncio.run(s._fetch_snapshot(exch, "BTCUSDT"))
+    assert s._last_update_id["binance:BTCUSDT"] == 50
+
+
+def test_binance_stream_errors_are_recognised():
+    assert Exchange.error_message({"code": 2, "msg": "Invalid request", "id": 1})
+    assert Exchange.error_message({"code": "0", "msg": "", "data": []}) is None
+
+
+def test_socket_snapshots_are_written_off_the_event_loop(tmp_path, monkeypatch):
+    import time as _time
+    s = streamer(tmp_path, exchange="bybit")
+    exch = s.feeds[0].exchange
+    monkeypatch.setattr(s, "_write", lambda *a, **k: (_time.sleep(0.3), True)[1])
+    raw = {"topic": "orderbook.50.BTCUSDT", "type": "snapshot", "ts": 1,
+           "data": {"s": "BTCUSDT", "b": [["1", "1"]], "a": [["2", "1"]], "u": 1, "seq": 1}}
+
+    async def run():
+        t0 = _time.monotonic()
+        s._store_socket_snapshot(exch, "BTCUSDT", raw)
+        took = _time.monotonic() - t0
+        for w in list(s._pending_writes):
+            await w
+        return took
+
+    assert asyncio.run(run()) < 0.1                                  # the loop wasn't held for the write
