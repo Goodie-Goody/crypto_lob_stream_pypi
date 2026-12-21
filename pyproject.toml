@@ -78,6 +78,7 @@ include = ["crypto_lob_stream*"]
 line-length = 120
 # The study's code is copied as is and must stay unchanged.
 extend-exclude = ["crypto_lob_stream/features/_maic"]
+force-exclude = true   # even when a file inside it is named directly
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "B"]
