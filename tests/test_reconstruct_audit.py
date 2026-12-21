@@ -70,7 +70,7 @@ def test_updates_from_before_a_sequence_reset_are_not_replayed(tmp_path):
     _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(snap_ts, 1, [(60000.0, 1.0)], ex, a),
            SNAPSHOT_SCHEMA)
     _write(tmp_path, "depth", ex, a, "2026-06-01-001500", [
-        _diff(snap_ts - 1000, 500_001, 60000.0, 99.0, ex, a),     # before the reset
+        _diff(snap_ts - 1000, 500_001, 59000.0, 99.0, ex, a),     # before the reset
         _diff(snap_ts + 1000, 2, 60000.0, 3.0, ex, a),            # after it
     ], DEPTH_SCHEMA)
     assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 3.0}
@@ -127,7 +127,7 @@ def test_an_update_from_before_a_reset_in_the_same_millisecond_is_not_replayed(t
     _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(snap_ts, 1, [(60000.0, 1.0)], ex, a),
            SNAPSHOT_SCHEMA)
     _write(tmp_path, "depth", ex, a, "2026-06-01-001500", [
-        {**_diff(snap_ts, 500_001, 60000.0, 99.0, ex, a), "first_update_id": 500_001},   # just before the reset
+        {**_diff(snap_ts, 500_001, 59000.0, 99.0, ex, a), "first_update_id": 500_001},   # just before the reset
         {**_diff(snap_ts + 100, 2, 60000.0, 3.0, ex, a), "first_update_id": 2},
     ], DEPTH_SCHEMA)
     assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 3.0}
@@ -177,3 +177,25 @@ def test_two_kraken_messages_in_the_same_millisecond_are_cut_separately():
                       {"side": "bid", "price": 101.0, "quantity": 0.0, "first_update_id": T0, "last_update_id": T0,
                        "timestamp_ms": T0 + 2}])
     assert book.bids == {100.0: 1.0}
+
+
+def test_binance_keeps_newer_updates_whatever_our_clock_did(tmp_path):
+    ex, a = "binance", "BTCUSDT"
+    snap_ts = T0 + 600_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001200", _snap(snap_ts, 100, [(100.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    # update 101 was received before our clock jumped two minutes forward, then the snapshot came
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001300", [_diff(snap_ts - 120_000, 101, 100.0, 7.0, ex, a)],
+           DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {100.0: 7.0}
+
+
+def test_a_kraken_file_with_an_old_name_but_new_updates_is_read(tmp_path):
+    ex, a = "kraken", "BTC/USD"
+    snap_ts = T0 + 600_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(snap_ts, snap_ts - 30, [(100.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    # our clock was set back five minutes after the snapshot: the file's name is "before" it
+    row = {**_diff(snap_ts - 300_000, snap_ts + 500, 100.0, 4.0, ex, a), "first_update_id": snap_ts + 500}
+    _write(tmp_path, "depth", ex, a, "2026-06-01-000600", [row], DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {100.0: 4.0}

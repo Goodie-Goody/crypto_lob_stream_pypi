@@ -25,8 +25,8 @@
 - **Rebuilding books (`reconstruct`)**, four fixes:
   - A compacted snapshot file holds many snapshots; only the last one is used now. Before, older snapshots' levels were mixed in and old updates replayed on top.
   - On exchanges that send only the top N levels (Kraken, Bybit, OKX), the book is cut to N after every update message, as those exchanges ask. Cutting once per file let a level that fell out of view and came back in the same file reappear as a "ghost". (Whole messages: a message can add a new best level before removing another.)
-  - Updates from before the snapshot are no longer replayed. On OKX and Bybit the replay starts at the update that links to the snapshot (its previous id is the snapshot's, received around the snapshot's time), so neither a sequence reset (Bybit restarting at 1) nor our clock being set back can mislead it; Kraken goes by its own times; Binance, whose REST snapshot races the stream, keeps updates received up to a minute before it, and the ids decide. Long recordings are replayed a file at a time, so memory stays flat.
-  - Files saved over a minute before the snapshot are skipped instead of read, so rebuilding the latest book of a long recording no longer reads every file since day one.
+  - Updates from before the snapshot are no longer replayed. On OKX and Bybit the replay starts at the update that links to the snapshot (its previous id is the snapshot's, received around the snapshot's time), so neither a sequence reset (Bybit restarting at 1) nor our clock being set back can mislead it. Kraken and Binance go by the exchange's own ids (Kraken's are its times; Binance never restarts its counter), so our clock plays no part. Long recordings are replayed a file at a time, so memory stays flat.
+  - Files that can't hold anything after the snapshot are skipped instead of read, so rebuilding the latest book of a long recording no longer reads every file since day one. For Kraken and Binance that is decided by the ids stored in each file; for OKX and Bybit, by when it was saved (with a minute's slack).
 
 ## 0.14.0
 
