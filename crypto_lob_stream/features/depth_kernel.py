@@ -103,7 +103,7 @@ def _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, t):
         nm += 1
     if not usable:
         mid = (bk[nb - 1] - ak[na - 1]) / 2.0          # order flow is still counted in quote
-    if st[TOPOK] == 1:
+    if st[TOPOK] == 1 and st[VALID] == 1:
         e = 0.0
         for m in range(TOP):
             if m < nb and not np.isnan(top[0, m]):
@@ -125,7 +125,7 @@ def _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, t):
             if m == 9:
                 acc[2] += e * mid
     _remember(bk, bq, nb, ak, aq, na, top)
-    st[TOPOK] = 1
+    st[TOPOK] = 1 if st[VALID] == 1 else 0     # no order flow against a book that lost a message
     return nm
 
 
@@ -274,8 +274,8 @@ def replay(t, et, side, price, qty, first, final, prevf, bk, bq, bt, ak, aq, at,
         else:
             st[NA], d = _set(ak, aq, at, st[NA], -price[i], qty[i], ti)
             edge, k, c = top[2, TOP - 1], -price[i], 5
-        # among the best 10 levels as they stood before this message
-        if st[TOPOK] == 1 and (np.isnan(edge) or k >= edge):
+        # among the best 10 levels as they stood before this message (of a book that can be trusted)
+        if st[TOPOK] == 1 and st[VALID] == 1 and (np.isnan(edge) or k >= edge):
             if d > 0:
                 acc[c] += d * price[i]
             else:

@@ -80,7 +80,7 @@ class Book:
             self.st[K.LAST] = K.NONE if state.last_final_id is None else state.last_final_id
             self.st[K.HEAL] = state.heal_until_us
             self.st[K.NB], self.st[K.NA] = len(state.bids), len(state.asks)
-            if len(state.bids) and len(state.asks):
+            if len(state.bids) and len(state.asks) and state.valid:
                 # the best levels as the month ended, so the new month's first message
                 # counts in the order flow like any other
                 K._remember(*self.side[0][:2], len(state.bids), *self.side[1][:2], len(state.asks), self.top)
@@ -236,19 +236,26 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     ex, bar_s = VENUES.get(venue, venue), cfg.bar_seconds
     if 900 % bar_s:
         raise ValueError(f"bar_seconds={bar_s} must divide 900: big hours are replayed in 15-minute pieces")
+    lo = datetime(first.year, first.month, first.day, tzinfo=timezone.utc)
     if tail is not None and tail.is_empty():
         tail = None
+    if tail is not None:
+        own = tail.filter(~pl.col("_carry_spill")) if "_carry_spill" in tail.columns else tail
+        if own.is_empty() or own["time"].max() != lo:
+            tail = None     # the month before was built only part way: it doesn't reach this one
     if tail is None:
         state = None        # nothing to continue from: replay a lead-in day, like a first month
-    carry = _carry_in(tail)
+    carry, carry_acc = _carry_in(tail), _carry_acc_in(tail)
     spill = None
     if tail is not None:
         if "_carry_spill" in tail.columns:
-            spill = tail.filter(pl.col("_carry_spill")).select("time", *TRADE_SUMS)
+            spill = tail.filter(pl.col("_carry_spill")).select("time", *[c for c in TRADE_SUMS if c in tail.columns])
             tail = tail.filter(~pl.col("_carry_spill"))
         tail = tail.drop([c for c in tail.columns if c.startswith("_carry_")])
     lead = first - timedelta(days=1)
     book, expected = Book(state), None if state is None else state.expected_hour
+    if state is not None and carry_acc is not None:
+        book.acc[:] = carry_acc       # order flow of the month before's last messages, not yet sampled
     start = first if state is not None else lead
     books = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "orderbook", vsym, start, last, known)}
     # from the same day as the books: continuing a month, the day before was done last month
@@ -272,6 +279,7 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
         if good:
             if expected is not None and hs != expected:
                 book.st[K.VALID] = 0
+                book.st[K.TOPOK] = 0          # no order flow against the book from before the gap
             expected = hs + timedelta(hours=1)
             pieces = [(hs + timedelta(minutes=15 * q), 15, x) for q, x in _quarters(rows, hs)] \
                 if rows.height > BIG_HOUR_ROWS else [(hs, 60, rows)]
@@ -315,15 +323,22 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     spill_out = b.filter(pl.col("time") > hi).select("time", *TRADE_SUMS)
     b = b.filter(pl.col("time") <= hi)
     if tail is not None:
-        lo = datetime(first.year, first.month, first.day, tzinfo=timezone.utc)
+        # Trades the exchange stamped before midnight but that arrived after it are in this
+        # month's first file: add them to the bar the month before ended on.
+        early = b.filter(pl.col("time") <= lo).select("time", *[pl.col(c).alias(f"_e{c}") for c in TRADE_SUMS])
+        if early.height:
+            tail = tail.join(early, on="time", how="left").with_columns(
+                [pl.when(pl.col(c).is_null() & pl.col(f"_e{c}").is_null()).then(None)
+                 .otherwise(pl.col(c).fill_null(0) + pl.col(f"_e{c}").fill_null(0)).alias(c) for c in TRADE_SUMS]
+            ).drop([f"_e{c}" for c in TRADE_SUMS])
         b = pl.concat([tail, b.filter(pl.col("time") > lo)], how="diagonal_relaxed")
     b = b.sort("time").upsample("time", every=f"{bar_s}s")
     done = finish(b, bar_s, cfg.windows_s)
     return done.select("time", *columns(cfg.windows_s)), _carry_out(b.tail(TAIL_BARS), last_mid, last_grid,
-                                                                    last_trade, trade_next, spill_out)
+                                                                    last_trade, trade_next, spill_out, book.acc)
 
 
-def _carry_out(tail: pl.DataFrame, last_mid, last_grid, last_trade, trade_next, spill=None) -> pl.DataFrame:
+def _carry_out(tail: pl.DataFrame, last_mid, last_grid, last_trade, trade_next, spill=None, acc=None) -> pl.DataFrame:
     """The next month's starting point, stored with the internal bars: the last mid, the last
     two 10-second mids and the last trade, as the month ended, and the trade sums of bars
     after the month (rows with _carry_spill set)."""
@@ -341,7 +356,17 @@ def _carry_out(tail: pl.DataFrame, last_mid, last_grid, last_trade, trade_next, 
         pl.lit(at(grid, 1, "time"), pl.Datetime("us", "UTC")).alias("_carry_g1_t"),
         pl.lit(at(grid, 1, "mid"), pl.Float64).alias("_carry_g1"),
         pl.lit(last_trade, pl.Datetime("us", "UTC")).alias("_carry_trade_t"),
-        pl.lit(trade_next, pl.Datetime("us", "UTC")).alias("_carry_trade_next"))
+        pl.lit(trade_next, pl.Datetime("us", "UTC")).alias("_carry_trade_next"),
+        *[pl.lit(None if acc is None else float(acc[i]), pl.Float64).alias(f"_carry_acc_{i}") for i in range(7)])
+
+
+def _carry_acc_in(tail):
+    """Order flow counted after the month before's last sample, or None (older tails)."""
+    if tail is None or "_carry_acc_0" not in tail.columns:
+        return None
+    r = tail.row(-1, named=True)
+    acc = [r[f"_carry_acc_{i}"] for i in range(7)]
+    return None if any(x is None for x in acc) else np.array(acc, dtype=float)
 
 
 def _carry_in(tail):
