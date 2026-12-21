@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import functools
 import signal
 import json
@@ -299,9 +300,12 @@ class LOBStreamer:
         self._snapshot_taken: set = set()
         self._resyncing: set = set()            # keys with a gap resync snapshot under way
         self._need_from: dict = {}              # key -> oldest update id a REST snapshot must reach
-        self._reanchor: set = set()             # keys whose next REST snapshot starts a new connection
-        self._pending_writes: set = set()       # socket snapshots being written in worker threads
-        self._tasks: set = set()                # resync snapshot fetches running in the background
+        self._reconnected: set = set()          # keys of a new connection, before its first update or snapshot
+        self._gen: dict = {}                    # exchange -> connection number; old fetches are ignored
+        self._pending_writes: set = set()       # socket snapshots being written
+        self._tasks: dict = {}                  # exchange -> resync fetches running in the background
+        # one thread for every snapshot write: off the event loop, and in the order received
+        self._snapshot_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="snapshots")
         self._parse_warned: dict = {}           # exchange -> when bad input was last logged
 
         self._setup_logging(log_dir)
@@ -362,59 +366,70 @@ class LOBStreamer:
             r["exchange"] = exch.name
         return records
 
-    async def _fetch_snapshot(self, exch: Exchange, asset: str, attempt: int = 0):
+    async def _fetch_snapshot(self, exch: Exchange, asset: str, attempt: int = 0, gen=None):
         key = self._key(exch.name, asset)
-        retrying = False
+        gen = self._gen.get(exch.name, 0) if gen is None else gen
+        handed_on = False
         try:
+            need = self._need_from.get(key)
             records = await self._get_snapshot(exch, asset)
             last_uid = records[0].get("last_update_id", 0) if records else None
-            need = self._need_from.get(key)
-            if records and need is not None and last_uid < need:
+            problem = None
+            if not records:
+                problem = "could not be fetched or read"
+            elif need is not None and last_uid < need:
                 # Older than the first update we have: the updates in between are in neither,
                 # so a book rebuilt from it would silently miss them. Don't save it; ask again.
+                problem = f"is too old ({last_uid} < {need})"
+            if problem:
                 again = attempt < SNAPSHOT_RETRIES
-                logger.warning(f"Snapshot for {exch.name}/{asset.upper()} is too old ({last_uid} < {need}): "
+                logger.warning(f"Snapshot for {exch.name}/{asset.upper()} {problem}: "
                                + (f"asking again in {2 ** attempt}s" if again else "giving up until the next gap"))
                 if again:
                     await asyncio.sleep(2 ** attempt)
-                    self._background(self._fetch_snapshot(exch, asset, attempt + 1))    # still resyncing
-                    retrying = True
+                    if self._gen.get(exch.name, 0) == gen:      # not if the connection has changed
+                        self._background(exch.name, self._fetch_snapshot(exch, asset, attempt + 1, gen))
+                        handed_on = True                        # the retry keeps the resync marker
                 return
+            if self._gen.get(exch.name, 0) != gen:
+                return          # fetched for a connection that has since ended: not this one's business
+            ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S")
+            # in the snapshot writer thread: never pauses the feeds, and keeps snapshots in order
+            ok = await asyncio.get_running_loop().run_in_executor(
+                self._snapshot_writer,
+                functools.partial(self._write, records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str))
+            if not ok:
+                logger.error(f"Snapshot for {exch.name}/{asset.upper()} could NOT be saved | lastUpdateId={last_uid}")
+                return
+            logger.info(
+                f"Snapshot stored for {exch.name}/{asset.upper()} | "
+                f"lastUpdateId={last_uid} | levels={len(records)}"
+            )
+            if self._gen.get(exch.name, 0) != gen:
+                return
+            if self._need_from.get(key) == need:
+                self._need_from.pop(key, None)  # answered; a newer gap's requirement stays
+            fresh = key in self._reconnected     # a new connection, no live position yet: anchor on it
+            self._reconnected.discard(key)
+            live = self._last_update_id.get(key)
+            if live is not None and last_uid < live and key not in self._after_snapshot and not fresh:
+                # The live stream moved on while the snapshot was being fetched. Rewinding to it
+                # would make the next live update look like a gap, fetch another snapshot, and so
+                # on for ever. The stream since the snapshot is all saved, so a rebuild still works.
+                logger.info(f"Snapshot for {exch.name}/{asset.upper()} is older than the live stream "
+                            f"({last_uid} < {live}); keeping the live position")
+                return
+            # Seed gap detection from the snapshot's own update id, so the very
+            # first live message after the snapshot is checked for continuity
+            # too -- that boundary is the single most likely place to miss
+            # updates (REST fetch races the live stream).
+            if self.detect_gaps and exch.has_sequence_ids:
+                self._last_update_id[key] = last_uid
+                self._last_batch_seen.pop(key, None)
+                self._after_snapshot.add(key)
         finally:
-            if not retrying:            # also when stopped: never start a new fetch while shutting down
+            if not handed_on:           # held until the snapshot's state update is done
                 self._resyncing.discard(key)
-        if not records:
-            return
-        ts_str = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S")
-        # in a worker thread: a big book or a slow disk must not pause every feed
-        ok = await asyncio.to_thread(self._write, records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str)
-        last_uid = records[0].get("last_update_id", 0)
-        if not ok:
-            logger.error(f"Snapshot for {exch.name}/{asset.upper()} could NOT be saved | lastUpdateId={last_uid}")
-            return
-        logger.info(
-            f"Snapshot stored for {exch.name}/{asset.upper()} | "
-            f"lastUpdateId={last_uid} | levels={len(records)}"
-        )
-        self._need_from.pop(key, None)
-        fresh = key in self._reanchor            # first snapshot of a new connection: always anchor on it
-        self._reanchor.discard(key)
-        live = self._last_update_id.get(key)
-        if live is not None and last_uid < live and key not in self._after_snapshot and not fresh:
-            # The live stream moved on while the snapshot was being fetched. Rewinding to it
-            # would make the next live update look like a gap, fetch another snapshot, and so
-            # on for ever. The stream since the snapshot is all saved, so a rebuild still works.
-            logger.info(f"Snapshot for {exch.name}/{asset.upper()} is older than the live stream "
-                        f"({last_uid} < {live}); keeping the live position")
-            return
-        # Seed gap detection from the snapshot's own update id, so the very
-        # first live message after the snapshot is checked for continuity
-        # too -- that boundary is the single most likely place to miss
-        # updates (REST fetch races the live stream).
-        if self.detect_gaps and exch.has_sequence_ids:
-            self._last_update_id[key] = last_uid
-            self._last_batch_seen.pop(key, None)
-            self._after_snapshot.add(key)
 
     def _store_socket_snapshot(self, exch: Exchange, asset: str, raw: dict):
         """Store a snapshot delivered over the WebSocket (e.g. Coinbase)."""
@@ -428,7 +443,8 @@ class LOBStreamer:
         # disk doesn't pause every feed. The live sequence is re-anchored right away either
         # way: this snapshot is the book's new starting point whether or not it was saved.
         write = asyncio.get_running_loop().run_in_executor(
-            None, functools.partial(self._write, records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str))
+            self._snapshot_writer,
+            functools.partial(self._write, records, SNAPSHOT_SCHEMA, "snapshots", exch.name, asset, ts_str))
         self._pending_writes.add(write)
 
         name, n = f"{exch.name}/{asset.upper()}", len(records)
@@ -546,6 +562,30 @@ class LOBStreamer:
 
         last_seen = self._last_update_id.get(key)
 
+        if key in self._reconnected:
+            # The first update of a new connection. A jump since the last connection is what
+            # was missed while disconnected (recorded; the connection's own snapshot covers
+            # it). A step back means the exchange restarted its counter meanwhile. Either
+            # way, this connection's snapshot must reach this update.
+            self._reconnected.discard(key)
+            self._after_snapshot.discard(key)
+            if last_seen is not None and first_update_id > last_seen + exch.sequence_link_offset:
+                record = {
+                    "timestamp_ms":        int(time.time() * 1000),
+                    "exchange":            exch.name,
+                    "asset":               asset,
+                    "expected_update_id":  last_seen + exch.sequence_link_offset,
+                    "received_update_id":  first_update_id,
+                    "gap_size":            first_update_id - last_seen - exch.sequence_link_offset,
+                }
+                self._gap_buffer[key].append(record)
+                if self.on_gap:
+                    self.on_gap(record)
+                logger.warning(f"GAP {exch.name}/{asset} across a reconnect: missed {record['gap_size']}")
+            self._need_from[key] = first_update_id - exch.sequence_link_offset
+            self._last_update_id[key] = last_update_id
+            return
+
         if last_seen is not None and last_update_id <= last_seen:
             if key in self._after_snapshot:
                 # Message already covered by the snapshot just taken
@@ -576,7 +616,7 @@ class LOBStreamer:
 
         self._after_snapshot.discard(key)
         expected = (last_seen + exch.sequence_link_offset) if last_seen is not None else None
-        if last_seen is None or key in self._reanchor:
+        if last_seen is None:
             # a REST snapshot for this connection must cover everything before this message
             self._need_from.setdefault(key, first_update_id - exch.sequence_link_offset)
         if expected is not None and first_update_id > expected:
@@ -602,7 +642,7 @@ class LOBStreamer:
                 if key not in self._resyncing:      # one snapshot request at a time per asset
                     self._resyncing.add(key)
                     logger.info(f"Resyncing {exch.name}/{asset} via fresh snapshot after gap...")
-                    self._background(self._fetch_snapshot(exch, asset))
+                    self._background(exch.name, self._fetch_snapshot(exch, asset))
             elif self.resync_on_gap:
                 logger.info(
                     f"{exch.name}/{asset} has no REST snapshot endpoint; "
@@ -778,11 +818,12 @@ class LOBStreamer:
 
     # ── Write dispatch ────────────────────────────────────────────────────────
 
-    def _background(self, coro):
-        """Run a resync fetch in the background, kept so shutdown can stop it cleanly."""
+    def _background(self, exchange_name: str, coro):
+        """Run a resync fetch in the background, kept so a disconnect or shutdown can stop it."""
         task = asyncio.create_task(coro)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        tasks = self._tasks.setdefault(exchange_name, set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
         return task
 
     def _parse(self, exch: Exchange, parse, raw) -> list:
@@ -1108,8 +1149,11 @@ class LOBStreamer:
                                         f"{exch.name}/{asset}: book reset, "
                                         f"storing new snapshot"
                                     )
-                                if self._parse(exch, lambda r, a=asset: [self._store_socket_snapshot(exch, a, r)], raw):
-                                    self._snapshot_taken.add(key)
+                                if not self._parse(exch, lambda r, a=asset: [self._store_socket_snapshot(exch, a, r)], raw):
+                                    # No usable book to start from: reconnect for a fresh snapshot
+                                    # rather than record updates nothing can be rebuilt from.
+                                    raise ConnectionError(f"snapshot for {asset} could not be read")
+                                self._snapshot_taken.add(key)
                             continue
 
                         for record in self._parse(exch, exch.parse_message, raw):
@@ -1130,9 +1174,16 @@ class LOBStreamer:
                 self._snapshot_taken = {
                     k for k in self._snapshot_taken if not k.startswith(f"{exch.name}:")
                 }
-                # The next REST snapshot starts the new connection: anchor on it even if it is
-                # behind the old one (the exchange may have reset its counter meanwhile).
-                self._reanchor |= {k for k in self._last_update_id if k.startswith(f"{exch.name}:")}
+                # A new connection starts afresh: its first update or snapshot sets the position
+                # (the exchange may have restarted its counter meanwhile); what the old one was
+                # waiting for no longer applies, and its resync fetches are stopped.
+                self._gen[exch.name] = self._gen.get(exch.name, 0) + 1
+                mine = {k for k in self._last_update_id if k.startswith(f"{exch.name}:")}
+                self._reconnected |= mine
+                for k in mine:
+                    self._need_from.pop(k, None)
+                for t in list(self._tasks.get(exch.name, ())):
+                    t.cancel()
 
             reconnect_delay = self._next_delay(
                 reconnect_delay, time.monotonic() - up_since if connected else 0)
@@ -1305,10 +1356,11 @@ class LOBStreamer:
                     await asyncio.shield(heartbeat_task)
                 except asyncio.CancelledError:
                     pass
-            for t in list(self._tasks):               # resync fetches: not needed any more
+            running = [t for ts in self._tasks.values() for t in ts]
+            for t in running:                         # resync fetches: not needed any more
                 t.cancel()
-            if self._tasks:
-                await asyncio.gather(*self._tasks, return_exceptions=True)
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
             for w in list(self._pending_writes):      # socket snapshots still being written
                 while not w.done():
                     try:

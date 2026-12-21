@@ -131,3 +131,49 @@ def test_an_update_from_before_a_reset_in_the_same_millisecond_is_not_replayed(t
         {**_diff(snap_ts + 100, 2, 60000.0, 3.0, ex, a), "first_update_id": 2},
     ], DEPTH_SCHEMA)
     assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 3.0}
+
+
+def test_a_repeated_id_from_before_a_reset_does_not_start_the_replay(tmp_path):
+    ex, a = "bybit", "BTCUSDT"
+    day = 86_400_000
+    snaps = (_snap(T0, 50, [(50000.0, 1.0)], ex, a) + _snap(T0 + 14 * day, 1, [(59000.0, 1.0)], ex, a)
+             + _snap(T0 + 15 * day, 200, [(60000.0, 1.0)], ex, a))
+    _write(tmp_path, "snapshots", ex, a, "2026-06", snaps, SNAPSHOT_SCHEMA)
+    depth = [{**_diff(T0 + 1000, 201, 70000.0, 7.0, ex, a), "first_update_id": 201},      # June 1, before the reset
+             {**_diff(T0 + 2000, 500_000, 50000.0, 9.0, ex, a), "first_update_id": 500_000},
+             {**_diff(T0 + 15 * day + 1000, 201, 60000.0, 3.0, ex, a), "first_update_id": 201}]
+    _write(tmp_path, "depth", ex, a, "2026-06", depth, DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 3.0}
+
+
+def test_chained_replay_goes_a_file_at_a_time(tmp_path, monkeypatch):
+    ex, a = "okx", "BTC-USDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(T0 + 600_000, 10, [(100.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    uid = 10
+    for minute in (15, 20, 25):
+        rows = []
+        for _ in range(3):
+            rows.append({**_diff(T0 + minute * 60_000 - 1000, uid + 1, 100.0, float(uid), ex, a),
+                         "first_update_id": uid})
+            uid += 1
+        _write(tmp_path, "depth", ex, a, f"2026-06-01-00{minute}00", rows, DEPTH_SCHEMA)
+    events = []
+    real_apply, real_read = BookReconstructor.apply_diffs, rc.pq.read_table
+    monkeypatch.setattr(BookReconstructor, "apply_diffs", lambda self, rows: (events.append("apply"), real_apply(self, rows))[1])
+    monkeypatch.setattr(rc.pq, "read_table", lambda p, *x, **k: (events.append("read" if "/depth/" in str(p) else "snap"),
+                                                                  real_read(p, *x, **k))[1])
+    reconstruct(str(tmp_path), ex, a)
+    depth = [e for e in events if e != "snap"]
+    assert depth[:4] == ["read", "apply", "read", "apply"]   # each file applied before the next is read
+
+
+def test_two_kraken_messages_in_the_same_millisecond_are_cut_separately():
+    book = BookReconstructor(max_depth=2, exchange="kraken")
+    book.load_snapshot([{"side": "bid", "price": 100.0, "quantity": 1.0},
+                        {"side": "bid", "price": 99.0, "quantity": 1.0}])
+    book.apply_diffs([{"side": "bid", "price": 101.0, "quantity": 1.0, "first_update_id": T0, "last_update_id": T0,
+                       "timestamp_ms": T0 + 1},
+                      {"side": "bid", "price": 101.0, "quantity": 0.0, "first_update_id": T0, "last_update_id": T0,
+                       "timestamp_ms": T0 + 2}])
+    assert book.bids == {100.0: 1.0}
