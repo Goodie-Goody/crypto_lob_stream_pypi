@@ -20,6 +20,7 @@ want when compacting a window that straddles an upgrade. A genuine type
 conflict on a column present in both schemas still raises, as it should.
 """
 
+import json
 import logging
 import os
 import re
@@ -99,6 +100,10 @@ def compact(
     if not source.is_dir():
         raise FileNotFoundError(f"source_dir does not exist: {source_dir}")
     dest.mkdir(parents=True, exist_ok=True)
+    if source.resolve() == dest.resolve():
+        # however it is spelled (relative, absolute, a link): its output would be read back
+        # as input, and with delete_source=True deleted
+        raise ValueError(f"source_dir and dest_dir must be different folders: {source_dir}")
 
     files = sorted(source.glob("*.parquet"))
     if not files:
@@ -124,37 +129,56 @@ def compact(
     for key, bucket_files in sorted(buckets.items()):
         out_path = dest / f"{key}.parquet"
         # Running again adds to what is there instead of replacing it: with
-        # delete_source=True, replacing lost every earlier run's rows.
-        inputs = ([out_path] if out_path.exists() and out_path not in bucket_files else []) + bucket_files
-        summary[key] = _merge(inputs, out_path)
+        # delete_source=True, replacing lost every earlier run's rows. The output
+        # records which source files it holds, so a file already in it is never
+        # added twice (a check run first, then a run with delete_source=True; or a
+        # run stopped part way through deleting).
+        merged = _sources(out_path) if out_path.exists() else set()
+        new = [f for f in bucket_files if f.name not in merged]
+        if new:
+            summary[key] = _merge(([out_path] if out_path.exists() else []) + new, out_path,
+                                  merged | {f.name for f in new})
         if delete_source:
             for f in bucket_files:
-                if f != out_path:
-                    f.unlink()
+                f.unlink()
 
     return summary
 
 
-def _merge(inputs: List[Path], out_path: Path) -> int:
-    """Write inputs, in order, into out_path one file at a time (never a whole month in
-    memory), then give it its name, so an interrupted run leaves the old file whole.
+_SOURCES_KEY = b"crypto_lob_stream.sources"
+
+
+def _sources(path: Path) -> set:
+    """Names of the source files a compacted file holds (empty for files from 0.14.0 or before)."""
+    meta = pq.read_schema(str(path)).metadata or {}
+    return set(json.loads(meta[_SOURCES_KEY])) if _SOURCES_KEY in meta else set()
+
+
+def _merge(inputs: List[Path], out_path: Path, sources: set) -> int:
+    """Write inputs, in order, into out_path one row group at a time (never a whole month
+    in memory), then give it its name, so an interrupted run leaves the old file whole.
 
     Files whose columns differ only by columns added later (exchange_ts in 0.9.0, for one)
     are merged, the missing columns filled with nulls; a real type conflict on a column both
     have still raises, as it should."""
     schema = pa.unify_schemas([pq.read_schema(str(f)) for f in inputs], promote_options="default")
+    # every column may be empty: a file without it gets nulls there
+    schema = pa.schema([f.with_nullable(True) for f in schema]).with_metadata(
+        {_SOURCES_KEY: json.dumps(sorted(sources)).encode()})
     tmp = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex}.tmp")
     rows = 0
     try:
         with pq.ParquetWriter(str(tmp), schema, compression="snappy") as writer:
             for f in inputs:
-                t = pq.read_table(str(f))
-                for field in schema:
-                    if field.name not in t.column_names:
-                        t = t.append_column(field, pa.nulls(t.num_rows, field.type))
-                t = t.select(schema.names).cast(schema)
-                writer.write_table(t)
-                rows += t.num_rows
+                pf = pq.ParquetFile(str(f))
+                for g in range(pf.num_row_groups):
+                    t = pf.read_row_group(g)
+                    for field in schema:
+                        if field.name not in t.column_names:
+                            t = t.append_column(field.name, pa.nulls(t.num_rows, field.type))
+                    t = t.select(schema.names).cast(schema)
+                    writer.write_table(t)
+                    rows += t.num_rows
         os.replace(tmp, out_path)
     finally:
         tmp.unlink(missing_ok=True)

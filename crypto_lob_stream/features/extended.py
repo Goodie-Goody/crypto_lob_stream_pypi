@@ -116,8 +116,8 @@ def run_job(job: dict) -> dict:
             # the day after too: a reconnect just after midnight shows the silence before it was an outage
             files = [p for _, _, p in raw_hours(job["raw_root"], venue, "orderbook", vsym, lead,
                                                 last + timedelta(days=1), known)]
-            outages = find_outages(files, int(lo.timestamp() * 1000) - 86_400_000,
-                                   int(hi.timestamp() * 1000) + 86_400_000)
+            # end at midnight still: a silence running into a day with no files yet is not an outage
+            outages = find_outages(files, int(lo.timestamp() * 1000) - 86_400_000, int(hi.timestamp() * 1000))
 
         def sink(photos):
             photos = _mark_outages(photos, outages)
@@ -189,7 +189,7 @@ def add_extra(job: dict, result: dict) -> dict:
         lead = first - timedelta(days=1)
         ms = lambda d: int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp() * 1000)  # noqa: E731
         files = [p for _, _, p in raw_hours(job["raw_root"], ex, "orderbook", vsym, lead, last + timedelta(days=1), known)]
-        outages = find_outages(files, ms(lead), ms(last + timedelta(days=2)))
+        outages = find_outages(files, ms(lead), ms(last + timedelta(days=1)))
         try:
             cols, tail = build_extra(job["raw_root"], venue, vsym, first, last, cfg, known, state, outages, tail)
         except FileNotFoundError as e:

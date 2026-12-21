@@ -121,9 +121,9 @@ def _files_for(index, h0: datetime, hours: float) -> list[Path]:
     out = [p for t, p in flush if h0 <= t <= end + LOOKAHEAD]
     # A recorder saving less often than LOOKAHEAD (flush_interval over 1200 s) puts the hour's
     # last rows in a file named later still: the first file after the hour always holds them.
-    later = next(((t, p) for t, p in flush if t > end + LOOKAHEAD), None)
+    later = next((t for t, _ in flush if t > end + LOOKAHEAD), None)
     if later is not None and not any(end < t <= end + LOOKAHEAD for t, _ in flush):
-        out.append(later[1])
+        out += [p for t, p in flush if t == later]          # with any _dupN saved the same second
     d = h0.date()
     out += [daily[x] for x in (d - timedelta(days=1), d, d + timedelta(days=1)) if x in daily]
     return out
@@ -400,8 +400,13 @@ def export_series(src: str | Path, dest: str | Path, series: str, start: date, e
                         df = df.sort([pl.col("final_update_id"), pl.col("event_type") != "snapshot"],
                                      maintain_order=True)
                     if q < 3 and df.height:
-                        cut = int((h0 + timedelta(minutes=15 * (q + 1))).timestamp() * 1000) - HOLD_MS
-                        held, df = df.filter(pl.col("event_time") >= cut), df.filter(pl.col("event_time") < cut)
+                        # measured on the rows' own clock (Binance's), not ours: a clock offset
+                        # can't shrink the window
+                        cut = df["event_time"].max() - HOLD_MS      # event_time is in ms
+                        # hold from the first late row on, so what is written stays in id order
+                        late = (df["event_time"] >= cut).arg_true()
+                        i = int(late[0]) if late.len() else df.height
+                        held, df = df.slice(i), df.slice(0, i)
                     else:
                         held = None
                 put(df)

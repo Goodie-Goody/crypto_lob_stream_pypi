@@ -4,7 +4,7 @@ import zlib
 import pyarrow as pa
 
 from crypto_lob_stream import LOBStreamer
-from crypto_lob_stream.exchanges import (BinanceFuturesExchange, BybitExchange, CoinbaseExchange,
+from crypto_lob_stream.exchanges import (BinanceFuturesExchange, BybitExchange, BybitLinearExchange, CoinbaseExchange,
                                          KrakenExchange, OKXExchange, OKXSwapExchange, _iso_ms)
 from crypto_lob_stream.schemas import TRADE_SCHEMA
 
@@ -108,3 +108,22 @@ def test_settlements_already_saved_are_not_saved_again_after_a_restart(tmp_path)
 
     assert run_once() == 3
     assert run_once() == 0
+
+
+def test_bybit_open_interest_takes_the_value_bybit_last_sent():
+    by = BybitLinearExchange()
+
+    def tick(kind, **d):
+        return by.parse_message({"topic": "tickers.BTCUSDT", "type": kind, "ts": 1, "data": {"symbol": "BTCUSDT", **d}})
+
+    tick("snapshot", openInterest="100", openInterestValue="500000", fundingRate="0.0001")
+    for oi in ("150", "160", "170"):                   # open interest moves, its value isn't resent
+        got = [r for r in tick("delta", openInterest=oi) if r["type"] == "open_interest"]
+        assert got[0]["open_interest"] == float(oi) and got[0]["open_interest_value"] == 500000.0
+    got = [r for r in tick("delta", openInterest="180", openInterestValue="900000") if r["type"] == "open_interest"]
+    assert got[0]["open_interest_value"] == 900000.0
+    fresh = BybitLinearExchange()                      # never sent a value: saved without one, not dropped
+    got = [r for r in fresh.parse_message({"topic": "tickers.BTCUSDT", "type": "snapshot", "ts": 1,
+                                           "data": {"symbol": "BTCUSDT", "openInterest": "5"}})
+           if r["type"] == "open_interest"]
+    assert got and got[0]["open_interest_value"] is None

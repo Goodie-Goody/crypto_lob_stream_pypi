@@ -169,6 +169,8 @@ def trade_bars(tr: pl.DataFrame, mids: pl.DataFrame, bar_s: int, outages: list, 
         (es * value).filter(known).sum().alias("_es"), value.filter(known).sum().alias("_ev"))
     t = tr.select("time").unique().sort("time")
     last_t = t["time"][-1] if t.height else prev_t
+    if prev_t is not None and t.height and prev_t >= t["time"][0]:
+        prev_t = None           # not before this hour's first trade (clocks disagree): no gap to add
     if prev_t is not None and t.height:
         t = pl.concat([pl.DataFrame({"time": [prev_t]}, schema=t.schema), t])
     g = t.with_columns((pl.col("time").diff().dt.total_microseconds() / 1e6).alias("_dt"))
@@ -238,7 +240,9 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     book, expected = Book(state), None if state is None else state.expected_hour
     start = first if state is not None else lead
     books = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "orderbook", vsym, start, last, known)}
-    trades = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "trades", vsym, lead, last, known)}
+    # from the same day as the books: continuing a month, the day before was done last month
+    # (reading it again would wipe the state carried over from it)
+    trades = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "trades", vsym, start, last, known)}
     parts, jumps, tbars = [], [], []
     last_mid, last_grid, last_trade, trade_next = carry
     for d, h in sorted(set(books) | set(trades)):
