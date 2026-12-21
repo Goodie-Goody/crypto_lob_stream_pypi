@@ -150,6 +150,8 @@ If you use this package in research, please cite it: GitHub's "Cite this reposit
 
 Issues and pull requests are welcome. Adding an exchange means writing one adapter class against the `Exchange` interface in `exchanges.py`, with tests; the existing adapters are worked examples.
 
+See [CONTRIBUTING.md](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/CONTRIBUTING.md) for how to report a bug, make a change, and what a change needs.
+
 ## License
 
 MIT
