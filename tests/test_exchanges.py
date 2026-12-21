@@ -1,6 +1,7 @@
 import time
 
 import pytest
+from urllib.parse import urlparse
 from crypto_lob_stream.exchanges import (
     BinanceExchange,
     BinanceFuturesExchange,
@@ -21,6 +22,12 @@ def test_available_exchanges():
     ex = available_exchanges()
     assert "binance" in ex
     assert "coinbase" in ex
+
+
+def _ws(url, host):
+    """A secure WebSocket URL to ``host``, with no user information (the client refuses it)."""
+    u = urlparse(url)
+    assert (u.scheme, u.hostname, u.username, u.password) == ("wss", host, None, None)
 
 
 def test_get_exchange_binance():
@@ -52,7 +59,7 @@ def test_binance_ws_url():
     assert "btcusdt@trade" in url
     assert "btcusdt@depth@100ms" in url
     assert "ethusdt@trade" in url
-    assert url.startswith("wss://stream.binance.com")
+    _ws(url, "stream.binance.com")
 
 
 def test_binance_no_subscribe_messages():
@@ -101,7 +108,8 @@ def test_binance_parse_malformed():
 
 def test_binance_snapshot_url():
     b = BinanceExchange()
-    assert "api.binance.com" in b.snapshot_url("BTCUSDT")
+    u = urlparse(b.snapshot_url("BTCUSDT"))
+    assert (u.scheme, u.hostname, u.path) == ("https", "api.binance.com", "/api/v3/depth")
     assert "BTCUSDT" in b.snapshot_url("btcusdt")
 
 
@@ -219,7 +227,7 @@ def test_okx_normalize():
 
 
 def test_okx_ws_url():
-    assert OKXExchange().ws_url(["BTC-USDT"]).startswith("wss://ws.okx.com")
+    _ws(OKXExchange().ws_url(["BTC-USDT"]), "ws.okx.com")
 
 
 def test_okx_subscribe_messages():
@@ -426,7 +434,7 @@ def test_bybit_normalize():
 
 
 def test_bybit_ws_url():
-    assert BybitExchange().ws_url(["BTCUSDT"]).startswith("wss://stream.bybit.com")
+    _ws(BybitExchange().ws_url(["BTCUSDT"]), "stream.bybit.com")
 
 
 def test_bybit_subscribe_messages():
@@ -549,7 +557,7 @@ def test_binance_futures_in_registry():
 def test_binance_futures_ws_url_uses_futures_host():
     bf = BinanceFuturesExchange()
     url = bf.ws_url(["BTCUSDT"])
-    assert url.startswith("wss://fstream.binance.com")
+    _ws(url, "fstream.binance.com")
     assert "btcusdt@trade" in url
     assert "btcusdt@depth@100ms" in url
     # markPrice moved to the auxiliary /market-routed connection (see

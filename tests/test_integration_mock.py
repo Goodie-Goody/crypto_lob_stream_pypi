@@ -16,6 +16,7 @@ loop never cross-contaminate each other's buffers.
 
 import asyncio
 import json
+from urllib.parse import urlparse
 from unittest.mock import patch
 
 from crypto_lob_stream.streamer import LOBStreamer
@@ -160,7 +161,7 @@ async def _run_multi_exchange_gap_and_checksum_pipeline(tmp_path):
     fake_session = _FakeSession(BINANCE_SNAPSHOT)
 
     def fake_connect(url, **kwargs):
-        if "binance.com" in url:
+        if (urlparse(url).hostname or "").endswith(".binance.com"):
             return _FakeConnectCtx(_FakeWS(list(BINANCE_MSGS)))
         return _FakeConnectCtx(_FakeWS(list(KRAKEN_MSGS)))
 
