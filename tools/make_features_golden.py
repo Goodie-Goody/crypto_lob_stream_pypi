@@ -5,7 +5,11 @@ Writes OUT_DIR/capture/... (a crypto-lob-stream capture, 6 hours of fake Binance
 and OUT_DIR/expected_features.parquet (MAIC's features for it: converted with
 pipeline/17_lobstream_to_raw.py, built with maic.data.feature_jobs.run_job, the
 same calls pipeline/02_build_features.py makes)."""
-import importlib.util, json, shutil, subprocess, sys
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
 from argparse import Namespace
 from dataclasses import asdict
 from datetime import date
@@ -13,7 +17,6 @@ from pathlib import Path
 
 repo, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 sys.path[:0] = [str(repo / "src"), str(repo)]
-import polars as pl
 from maic.config import FeatureConfig
 from maic.data.feature_jobs import feature_path, run_job, state_path
 from tests.test_book import write_fake_store

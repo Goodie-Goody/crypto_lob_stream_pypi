@@ -72,7 +72,8 @@ def in_outage(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.Series
     (a, b), seconds without any message show a book nobody was updating: not valid."""
     if not outages:
         return pl.Series("_out", np.zeros(photos.height, bool))
-    a = np.array([x[0] + 1000 for x in outages]); b = np.array([x[1] for x in outages])
+    a = np.array([x[0] + 1000 for x in outages])
+    b = np.array([x[1] for x in outages])
     t = photos["time"].dt.epoch("ms").to_numpy()
     i = np.searchsorted(a, t, side="right") - 1
     return pl.Series("_out", (i >= 0) & (t <= b[np.maximum(i, 0)]))

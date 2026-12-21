@@ -308,8 +308,6 @@ def test_ingest_funding_record():
 
 # ── Config tests ──────────────────────────────────────────────────────────────
 
-import json
-import tempfile
 import os
 from crypto_lob_stream.config import (
     apply_credentials,
@@ -441,7 +439,6 @@ def test_consecutive_flushes_within_same_hour_do_not_overwrite_each_other(tmp_pa
     on disk, with no error or warning anywhere. Now uses full
     second-level precision, matching what snapshot writes already
     correctly used."""
-    import time
     from unittest.mock import patch
     from datetime import datetime, timezone
 

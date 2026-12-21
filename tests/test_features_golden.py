@@ -5,7 +5,6 @@ commit in SOURCE.json): a 6-hour crypto-lob-stream capture, and the features MAI
 builds from it. Here the same capture goes through this package's export and
 features, and every column must match exactly (nulls and NaN in the same places)."""
 import json
-import shutil
 from datetime import date
 from pathlib import Path
 

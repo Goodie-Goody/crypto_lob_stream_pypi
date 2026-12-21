@@ -141,7 +141,6 @@ def test_compact_merges_files_with_added_column_filling_null(tmp_path):
 
     assert summary == {"2026-06-01": 2}
     rows = pq.read_table(str(dest / "2026-06-01.parquet")).to_pylist()
-    by_ts = {r["timestamp_ms"]: r for r in rows}
     # Both rows share timestamp_ms=1 in this fixture; distinguish by content
     exchange_ts_values = sorted(
         (r.get("exchange_ts") is None, r.get("exchange_ts")) for r in rows

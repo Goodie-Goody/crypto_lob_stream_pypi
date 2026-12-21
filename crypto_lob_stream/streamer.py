@@ -5,7 +5,7 @@ import logging.handlers
 import time
 import warnings
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Literal, Optional
@@ -412,7 +412,7 @@ class LOBStreamer:
         try:
             if exch.snapshot_url(feed.assets[0]):
                 books.update(zip(feed.assets, await asyncio.gather(
-                    *[self._get_snapshot(exch, a) for a in feed.assets])))
+                    *[self._get_snapshot(exch, a) for a in feed.assets]), strict=False))
             else:
                 await asyncio.wait_for(self._socket_books(feed, books), timeout)
         except Exception as e:
@@ -1165,7 +1165,7 @@ class LOBStreamer:
 
     def run(self):
         """Start the streamer. Blocks until interrupted."""
-        logger.info(f"Starting LOBStreamer")
+        logger.info("Starting LOBStreamer")
         for feed in self.feeds:
             logger.info(f"Exchange: {feed.exchange.name} | Assets: {[a.upper() for a in feed.assets]}")
         logger.info(f"Output  : {self.output}")

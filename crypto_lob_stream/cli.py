@@ -77,8 +77,8 @@ def run_setup():
     if ok:
         print(f"OK\n\n{msg}")
         print(
-            f"\nSetup complete. You can now run:\n\n"
-            f"  crypto-lob-stream --assets BTCUSDT,ETHUSDT --output gcs\n"
+            "\nSetup complete. You can now run:\n\n"
+            "  crypto-lob-stream --assets BTCUSDT,ETHUSDT --output gcs\n"
         )
     else:
         print(f"FAILED\n\nConnection error: {msg}")

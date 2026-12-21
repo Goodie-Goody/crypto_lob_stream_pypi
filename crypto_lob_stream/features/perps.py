@@ -91,7 +91,7 @@ def add_perp_columns(feats: pl.DataFrame, raw_root: str, venue: str, sym: str, s
     for w in windows_s:
         n = seconds_to_bars(w, bar_seconds)
         # floored at 0: see the note on rolling sums in _maic/features/build.py
-        s = lambda c: pl.col(c).rolling_sum(window_size=n).clip(lower_bound=0)  # noqa: E731
+        s = lambda c, n=n: pl.col(c).rolling_sum(window_size=n).clip(lower_bound=0)  # noqa: E731
         vol = s("quote_volume")
         roll += [(pl.col("oi_base") / pl.col("oi_base").shift(n)).log().alias(f"oi_chg_{w}s"),
                  s("liq_long_quote").alias(f"liq_long_quote_{w}s"), s("liq_short_quote").alias(f"liq_short_quote_{w}s"),
