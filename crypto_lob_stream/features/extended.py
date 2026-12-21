@@ -171,6 +171,8 @@ def run_job(job: dict) -> dict:
             # a bar the book files don't reach at all (a missing hour) was lost whole
             feats = feats.select(order + ["qc_book_outage_s"]).with_columns(
                 pl.col("qc_book_outage_s").fill_null(float(cfg.bar_seconds)))
+        elif job["with_book"]:             # not one book hour in the month: all of it was lost
+            feats = feats.with_columns(pl.lit(float(cfg.bar_seconds)).alias("qc_book_outage_s"))
         if venue in PERPS:
             feats = add_perp_columns(feats, job["raw_root"], venue, vsym, lead, last, cfg.bar_seconds, cfg.windows_s)
         feats = feats.filter((pl.col("time") > lo) & (pl.col("time") <= hi))

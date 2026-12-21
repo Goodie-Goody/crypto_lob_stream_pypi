@@ -179,3 +179,107 @@ def test_another_folders_file_of_the_same_name_is_added(tmp_path):
         _put(tmp_path / d / "2026-06-01-000500.parquet", [{"x": i}])
         compact(str(tmp_path / d), str(tmp_path / "dest"), granularity="day", delete_source=True)
     assert pq.read_table(tmp_path / "dest" / "2026-06-01.parquet").column("x").to_pylist() == [1, 2]
+
+
+# ── Round 3 (Gemini and CodeRabbit on #56) ─────────────────────────────────
+
+def _ts(day, hour=0):
+    return int(datetime(2026, 6, day, hour, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _xs(path):
+    return pq.read_table(path).column("x").to_pylist()
+
+
+def test_two_folders_files_with_the_same_name_size_and_time_are_both_kept(tmp_path):
+    import os
+    for i, d in enumerate(("r1", "r2"), 1):
+        _put(tmp_path / d / "2026-06-01-120000.parquet", [{"timestamp_ms": _ts(1, 12), "x": 1000 + i}])
+        os.utime(tmp_path / d / "2026-06-01-120000.parquet", (1_780_315_200, 1_780_315_200))
+    for d in ("r1", "r2"):
+        compact(str(tmp_path / d), str(tmp_path / "dest"), granularity="day", delete_source=True)
+    assert sorted(_xs(tmp_path / "dest" / "2026-06-01.parquet")) == [1001, 1002]
+
+
+def test_a_copied_source_file_is_not_added_twice(tmp_path):
+    import os
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _put(src / "2026-06-01-000500.parquet", [{"x": 1}, {"x": 2}])
+    compact(str(src), str(dest), granularity="day")
+    os.utime(src / "2026-06-01-000500.parquet", None)                # same bytes, new time
+    compact(str(src), str(dest), granularity="day", delete_source=True)
+    assert _xs(dest / "2026-06-01.parquet") == [1, 2]
+    assert not list(src.glob("*.parquet"))
+
+
+def test_a_daily_file_that_grew_is_not_added_to_its_month_twice(tmp_path):
+    raw, daily, monthly = tmp_path / "raw", tmp_path / "daily", tmp_path / "monthly"
+    _put(raw / "2026-06-01-000500.parquet", [{"timestamp_ms": _ts(1, 0), "x": 1}, {"timestamp_ms": _ts(1, 0), "x": 2}])
+    compact(str(raw), str(daily), granularity="day", delete_source=True)
+    compact(str(daily), str(monthly), granularity="month")
+    _put(raw / "2026-06-01-180500.parquet", [{"timestamp_ms": _ts(1, 18), "x": 3}, {"timestamp_ms": _ts(1, 18), "x": 4}])
+    compact(str(raw), str(daily), granularity="day", delete_source=True)
+    compact(str(daily), str(monthly), granularity="month")
+    assert _xs(monthly / "2026-06.parquet") == [1, 2, 3, 4]
+
+
+def test_an_output_from_before_this_version_is_left_alone(tmp_path):
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _put(src / "2026-06-01-000500.parquet", [{"x": 1}])
+    _put(dest / "2026-06-01.parquet", [{"x": 1}])                   # 0.14.0's output: no list of sources
+    assert compact(str(src), str(dest), granularity="day", delete_source=True) == {}
+    assert _xs(dest / "2026-06-01.parquet") == [1]
+    assert (src / "2026-06-01-000500.parquet").exists()               # nothing deleted
+
+
+def test_a_file_that_comes_late_goes_where_it_belongs(tmp_path):
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    _put(src / "2026-06-15-120000.parquet", [{"timestamp_ms": _ts(15, 12), "x": 2}])
+    compact(str(src), str(dest), granularity="month", delete_source=True)
+    _put(src / "2026-06-10-120000.parquet", [{"timestamp_ms": _ts(10, 12), "x": 1}])
+    _put(src / "2026-06-20-120000.parquet", [{"timestamp_ms": _ts(20, 12), "x": 3}])
+    compact(str(src), str(dest), granularity="month", delete_source=True)
+    assert _xs(dest / "2026-06.parquet") == [1, 2, 3]
+
+
+def test_files_are_merged_in_time_order_not_name_order(tmp_path):
+    src = tmp_path / "src"
+    _put(src / "2026-06-01.parquet", [{"timestamp_ms": _ts(1, 0), "x": 1}])
+    _put(src / "2026-06-01-180500.parquet", [{"timestamp_ms": _ts(1, 18), "x": 2}])
+    for n in (2, 10):
+        _put(src / f"2026-06-02-000500_dup{n}.parquet", [{"timestamp_ms": _ts(2, 0), "x": 10 + n}])
+    compact(str(src), str(tmp_path / "dest"), granularity="month")
+    assert _xs(tmp_path / "dest" / "2026-06.parquet") == [1, 2, 12, 20]
+
+
+def test_rows_partly_in_the_output_already_are_not_added(tmp_path):
+    src, days, month = tmp_path / "src", tmp_path / "days", tmp_path / "month"
+    _put(src / "2026-06-01-000500.parquet", [{"x": 1}])
+    _put(src / "2026-06-02-000500.parquet", [{"x": 2}])
+    compact(str(src), str(days), granularity="day", delete_source=True)
+    compact(str(days), str(month), granularity="month")
+    (days / "2026-06-01.parquet").unlink()                            # day 1 is only in the month now
+    _put(src / "2026-06-02-120000.parquet", [{"x": 3}])
+    compact(str(src), str(days), granularity="day", delete_source=True)   # day 2 grows: [2, 3]
+    assert compact(str(days), str(month), granularity="month", delete_source=True) == {}
+    assert _xs(month / "2026-06.parquet") == [1, 2]                 # not [1, 2, 2, 3]
+    assert (days / "2026-06-02.parquet").exists()                     # and nothing deleted
+
+
+def test_compact_tree_leaves_its_own_output_alone(tmp_path):
+    root = tmp_path / "lob_data"
+    _put(root / "depth" / "binance" / "BTCUSDT" / "2026-06-01-000500.parquet", [{"x": 1}])
+    compact_tree(str(root), str(root / "compacted"), granularity="day", delete_source=True)
+    _put(root / "depth" / "binance" / "BTCUSDT" / "2026-06-01-001000.parquet", [{"x": 2}])
+    compact_tree(str(root), str(root / "compacted"), granularity="day", delete_source=True)
+    assert _xs(root / "compacted" / "depth" / "binance" / "BTCUSDT" / "2026-06-01.parquet") == [1, 2]
+    assert not (root / "compacted" / "compacted").exists()
+
+
+def test_year_and_week_files_compact_again_and_bad_dates_are_skipped(tmp_path):
+    src = tmp_path / "src"
+    _put(src / "2026.parquet", [{"x": 1}])
+    _put(src / "2026-W23.parquet", [{"x": 2}])
+    _put(src / "2026-99-01.parquet", [{"x": 3}])
+    assert compact(str(src), str(tmp_path / "y"), granularity="year") == {"2026": 1}
+    assert compact(str(src), str(tmp_path / "w"), granularity="week") == {"2026-W23": 1}

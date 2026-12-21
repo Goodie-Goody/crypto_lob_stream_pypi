@@ -9,7 +9,10 @@ pytest.importorskip("numba")
 from test_features_all_venues import FOLDER, GOLD, SERIES, _as_venue  # noqa: E402
 from test_features_extra import CFG, T0, US, _build, _rows  # noqa: E402
 
+import numpy as np  # noqa: E402
+
 from crypto_lob_stream.features import build_features  # noqa: E402
+from crypto_lob_stream.features import depth_kernel as K  # noqa: E402
 from crypto_lob_stream.features.extra import Book, trade_bars  # noqa: E402
 from crypto_lob_stream.features.perps import add_perp_columns  # noqa: E402
 
@@ -140,7 +143,7 @@ def test_continuing_a_month_does_not_reread_last_months_trades(monkeypatch):
     monkeypatch.setattr(extra, "raw_hours", lambda root, ex, table, sym, a, b, known: (asked.append((table, a)), [])[1])
     state = types.SimpleNamespace(bids={}, asks={}, bids_t={}, asks_t={}, valid=True, last_final_id=None,
                                   heal_until_us=-1, expected_hour=None)
-    tail = pl.DataFrame({"time": [datetime(2026, 10, 31, 23, 59, tzinfo=UTC)]})
+    tail = pl.DataFrame({"time": [datetime(2026, 11, 1, tzinfo=UTC)]})
     with pytest.raises(extra.NoBook):                            # no files at all: fine, we only look at what it asked for
         extra.build_extra("r", "binance", "BTCUSDT", date(2026, 11, 1), date(2026, 11, 30), CFG, set(), state, [], tail)
     assert ("trades", date(2026, 11, 1)) in asked and ("trades", date(2026, 10, 31)) not in asked
@@ -308,3 +311,108 @@ def test_book_age_is_the_time_since_the_last_message_before(tmp_path):
     age = book_age([str(f1), str(f2)], np.array([ms(1), ms(10), ms(60), ms(100), ms(120), ms(200)]))
     assert np.isnan(age[0])
     assert age[1:].tolist() == [5.0, 30.0, 70.0, 20.0, 50.0]  # strictly before: at 10 s the 10 s message isn't seen
+
+
+# ── Round 3 (Gemini on #57) ─────────────────────────────────────────────────
+
+def _seam(tmp_path, cap, name):
+    """Nov 1's first quarter hour: built continuing from October, and built fresh with a lead-in day."""
+    from crypto_lob_stream.export import run_export
+    from crypto_lob_stream.features import read_features
+    both = _build(tmp_path / f"{name}2", cap, "binance.BTCUSDT", date(2026, 10, 31), date(2026, 11, 1))
+    run_export(cap, tmp_path / f"{name}1", ["binance.BTCUSDT"], date(2026, 10, 31), date(2026, 11, 1))
+    build_features(str(tmp_path / f"{name}1"), str(tmp_path / f"{name}1"), ["binance.BTCUSDT"],
+                   date(2026, 11, 1), date(2026, 11, 1), log=None)
+    fresh = read_features(str(tmp_path / f"{name}1"), "binance.BTCUSDT")
+    window = (pl.col("time") > datetime(2026, 11, 1, tzinfo=UTC)) & \
+        (pl.col("time") <= datetime(2026, 11, 1, 0, 15, tzinfo=UTC))
+    return both.filter(window).sort("time"), fresh.filter(window).sort("time")
+
+
+def test_a_trade_from_before_midnight_that_arrives_after_it_counts_once(tmp_path):
+    cut = int(datetime(2026, 11, 1, tzinfo=UTC).timestamp() * 1000)
+    _month_end_capture(tmp_path / "cap", {"timestamp_ms": pl.lit(cut + 20), "exchange_ts": pl.lit(cut - 20),
+                                          "trade_id": pl.lit(10**12), "price": pl.col("price") * 1.01,
+                                          "quantity": pl.lit(10.0)})
+    cont, fresh = _seam(tmp_path, tmp_path / "cap", "t")
+    for c in ("eff_spread_bps_300s", "eff_spread_bps_900s", "trade_gap_cv_300s", "trade_gap_cv_900s"):
+        a, b = cont[c].to_list(), fresh[c].to_list()
+        assert a == pytest.approx(b, nan_ok=True), c
+
+
+def test_order_flow_after_a_months_last_sample_is_carried_over():
+    import types
+
+    from crypto_lob_stream.features import extra
+    acc = np.arange(7, dtype=float) + 1
+    tail = extra._carry_out(pl.DataFrame({"time": [datetime(2026, 11, 1, tzinfo=UTC)]}), None, None, None, None,
+                            acc=acc)
+    assert extra._carry_acc_in(tail).tolist() == acc.tolist()
+    state = types.SimpleNamespace(bids={100.0: 1.0}, asks={101.0: 1.0}, bids_t={}, asks_t={}, valid=True,
+                                  last_final_id=None, heal_until_us=-1, expected_hour=None)
+    made = []
+    real = extra.Book.__init__
+
+    def spy(self, st=None):
+        real(self, st)
+        made.append(self)
+    extra.Book.__init__ = spy
+    try:
+        with pytest.raises(extra.NoBook):
+            extra.build_extra("r", "binance", "BTCUSDT", date(2026, 11, 1), date(2026, 11, 1), CFG, set(), state,
+                              [], tail)
+    finally:
+        extra.Book.__init__ = real
+    assert made and made[0].acc.tolist() == acc.tolist()          # the new month starts with it
+
+
+def test_a_month_built_only_part_way_is_not_continued(monkeypatch):
+    import types
+
+    from crypto_lob_stream.features import extra
+    asked = []
+    monkeypatch.setattr(extra, "raw_hours", lambda root, ex, table, sym, a, b, known: (asked.append((table, a)), [])[1])
+    state = types.SimpleNamespace(bids={}, asks={}, bids_t={}, asks_t={}, valid=True, last_final_id=None,
+                                  heal_until_us=-1, expected_hour=None)
+    tail = pl.DataFrame({"time": [datetime(2026, 10, 21, tzinfo=UTC)]})   # October was built to the 20th
+    with pytest.raises(extra.NoBook):
+        extra.build_extra("r", "binance", "BTCUSDT", date(2026, 11, 1), date(2026, 11, 30), CFG, set(), state, [], tail)
+    assert ("orderbook", date(2026, 10, 31)) in asked                  # a lead-in day instead
+
+
+def test_no_order_flow_is_counted_against_a_book_that_lost_a_message():
+    T = lambda s: T0 + timedelta(seconds=s)  # noqa: E731
+    schema = {"first_update_id": pl.Int64, "prev_final_update_id": pl.Int64}
+
+    def frame(d):
+        return pl.DataFrame(d, schema_overrides=schema).with_columns(
+            pl.col("time").dt.replace_time_zone("UTC").dt.cast_time_unit("us"))
+    book = Book()
+    book.replay(frame({"time": [T(1), T(1)], "event_type": ["snapshot", "snapshot"], "side": ["bid", "ask"],
+                       "price": [100.0, 101.0], "qty": [1.0, 1.0], "first_update_id": [None, None],
+                       "final_update_id": [1, 1], "prev_final_update_id": [None, None]}), T(1), T(3600), CFG, 0)
+    book.st[K.VALID] = 0                                              # an hour went missing
+    sec, _ = book.replay(frame({
+        "time": [T(7205.2), T(7205.6), T(7205.6)], "event_type": ["update", "snapshot", "snapshot"],
+        "side": ["bid", "bid", "ask"], "price": [199.0, 199.0, 201.0], "qty": [50.0, 1.0, 1.0],
+        "first_update_id": [500, None, None], "final_update_id": [500, 600, 600],
+        "prev_final_update_id": [None, None, None]}), T(7201), T(7210), CFG, 0)
+    row = sec.filter(pl.col("time") == T(7206)).row(0, named=True)
+    assert row["ok"] and not row["ofi_1"] and not row["bid_added"]
+
+
+def test_a_month_without_any_book_still_reports_its_outage(tmp_path):
+    import shutil
+
+    from crypto_lob_stream.features import read_features
+    _as_venue(tmp_path / "cap", "coinbase")
+    for t in ("depth", "snapshots"):
+        shutil.rmtree(tmp_path / "cap" / t)
+    for extra in (True, False):
+        x = tmp_path / f"x{extra}"
+        from crypto_lob_stream.export import run_export
+        run_export(tmp_path / "cap", x, [SERIES["coinbase"]], D - timedelta(days=1), D)
+        res = build_features(str(x), str(x), [SERIES["coinbase"]], D, D, log=None, extra=extra)
+        assert res[0]["status"] == "ok", res
+        assert res[0]["quality"].get("book_outage_s", 0) > 0
+        assert "qc_book_outage_s" in read_features(str(x), SERIES["coinbase"]).columns
