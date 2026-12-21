@@ -83,13 +83,27 @@ def _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, t):
     nb, na = st[NB], st[NA]
     if nb == 0 or na == 0:
         st[TOPOK] = 0
+        if nm == 0 or not np.isnan(mids[nm - 1, 1]):  # one side empty: no mid until both are back
+                                                      # (also first in a replay: ends the one carried in)
+            mids[nm, 0] = t
+            mids[nm, 1] = np.nan
+            nm += 1
         return nm
     mid = (bk[nb - 1] - ak[na - 1]) / 2.0
-    if nm == 0 or mids[nm - 1, 1] != mid:
+    # Trades are priced against these mids, so only a book that can be trusted gives one:
+    # not after a lost message (invalid, or still healing) and not crossed. Otherwise a NaN
+    # is recorded, so a trade then gets no mid rather than a wrong or stale one.
+    usable = st[VALID] == 1 and (st[HEAL] == NONE or t >= st[HEAL]) and bk[nb - 1] < -ak[na - 1]
+    if not usable:
+        mid = np.nan
+    prev_nan = nm > 0 and np.isnan(mids[nm - 1, 1])
+    if nm == 0 or (np.isnan(mid) and not prev_nan) or (not np.isnan(mid) and (prev_nan or mids[nm - 1, 1] != mid)):
         mids[nm, 0] = t
         mids[nm, 1] = mid
         nm += 1
-    if st[TOPOK] == 1:
+    if not usable:
+        mid = (bk[nb - 1] - ak[na - 1]) / 2.0          # order flow is still counted in quote
+    if st[TOPOK] == 1 and st[VALID] == 1:
         e = 0.0
         for m in range(TOP):
             if m < nb and not np.isnan(top[0, m]):
@@ -111,8 +125,24 @@ def _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, t):
             if m == 9:
                 acc[2] += e * mid
     _remember(bk, bq, nb, ak, aq, na, top)
-    st[TOPOK] = 1
+    st[TOPOK] = 1 if st[VALID] == 1 else 0     # no order flow against a book that lost a message
     return nm
+
+
+@njit(cache=True)
+def _heal_over(bk, ak, st, mids, nm, upto):
+    """Healing that ends between messages gives a trusted mid back when it ends, not at
+    the next message (a trade in between would get no mid). Only after a NaN that was
+    recorded while healing, and only if the book is still two-sided and not crossed."""
+    h = st[HEAL]
+    if h == NONE or h > upto or nm == 0 or not np.isnan(mids[nm - 1, 1]) or mids[nm - 1, 0] >= h:
+        return nm
+    nb, na = st[NB], st[NA]
+    if st[VALID] != 1 or nb == 0 or na == 0 or bk[nb - 1] >= -ak[na - 1]:
+        return nm
+    mids[nm, 0] = h
+    mids[nm, 1] = (bk[nb - 1] - ak[na - 1]) / 2.0
+    return nm + 1
 
 
 @njit(cache=True)
@@ -190,9 +220,12 @@ def _sample(bk, bq, bt, ak, aq, at, st, top, acc, out, ok, j, t, sizes, bands, r
 
 @njit(cache=True)
 def replay(t, et, side, price, qty, first, final, prevf, bk, bq, bt, ak, aq, at, st, top, acc,
-           next_t, step, t_end, out, ok, mids, sizes, bands, heal_us, repair, chain_mode):
-    """Apply rows in file order, sampling every ``step``. Returns (samples, mids written)."""
-    j = nm = 0
+           next_t, step, t_end, out, ok, mids, nm0, sizes, bands, heal_us, repair, chain_mode):
+    """Apply rows in file order, sampling every ``step``. Returns (samples, mids written).
+    ``nm0``: mids already in ``mids`` (the last one of the replay before, so that healing
+    which ends early in this one can follow on from it)."""
+    j = 0
+    nm = nm0
     open_msg = False
     for i in range(t.shape[0]):
         ti = t[i]
@@ -200,6 +233,8 @@ def replay(t, et, side, price, qty, first, final, prevf, bk, bq, bt, ak, aq, at,
         if not same and open_msg:
             nm = _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, st[P_T])
             open_msg = False
+        if not same:
+            nm = _heal_over(bk, ak, st, mids, nm, ti)
         while next_t <= ti and next_t < t_end:
             _sample(bk, bq, bt, ak, aq, at, st, top, acc, out, ok, j, next_t, sizes, bands, repair)
             j += 1
@@ -242,14 +277,15 @@ def replay(t, et, side, price, qty, first, final, prevf, bk, bq, bt, ak, aq, at,
         else:
             st[NA], d = _set(ak, aq, at, st[NA], -price[i], qty[i], ti)
             edge, k, c = top[2, TOP - 1], -price[i], 5
-        # among the best 10 levels as they stood before this message
-        if st[TOPOK] == 1 and (np.isnan(edge) or k >= edge):
+        # among the best 10 levels as they stood before this message (of a book that can be trusted)
+        if st[TOPOK] == 1 and st[VALID] == 1 and (np.isnan(edge) or k >= edge):
             if d > 0:
                 acc[c] += d * price[i]
             else:
                 acc[c + 1] -= d * price[i]
     if open_msg:
         nm = _end_message(bk, bq, ak, aq, st, top, acc, mids, nm, st[P_T])
+    nm = _heal_over(bk, ak, st, mids, nm, t_end)
     while next_t < t_end:
         _sample(bk, bq, bt, ak, aq, at, st, top, acc, out, ok, j, next_t, sizes, bands, repair)
         j += 1

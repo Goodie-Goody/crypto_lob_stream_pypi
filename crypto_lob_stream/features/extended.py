@@ -67,12 +67,17 @@ def find_outages(paths: list[str], start_ms: int, end_ms: int) -> list[tuple[int
     return out
 
 
-def in_outage(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.Series:
+def in_outage(photos: pl.DataFrame, outages: list[tuple[int, int]], causal: bool = False) -> pl.Series:
     """A photo at t shows the book after the second (t - 1 s, t]. Inside an outage
-    (a, b), seconds without any message show a book nobody was updating: not valid."""
+    (a, b), seconds without any message show a book nobody was updating: not valid.
+
+    An outage is only known afterwards (from how long the silence lasted, or the snapshot
+    after it). ``causal=True`` marks only the seconds by which the silence had already
+    lasted OUTAGE_MS, which is known at the time: use it for anything a model reads.
+    The default marks the whole silence, for quality checks (qc_book_outage_s)."""
     if not outages:
         return pl.Series("_out", np.zeros(photos.height, bool))
-    a = np.array([x[0] + 1000 for x in outages])
+    a = np.array([x[0] + (OUTAGE_MS if causal else 1000) for x in outages])
     b = np.array([x[1] for x in outages])
     t = photos["time"].dt.epoch("ms").to_numpy()
     i = np.searchsorted(a, t, side="right") - 1
@@ -80,11 +85,37 @@ def in_outage(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.Series
 
 
 def _mark_outages(photos: pl.DataFrame, outages: list[tuple[int, int]]) -> pl.DataFrame:
-    out = in_outage(photos, outages)
+    """Blank the seconds known at the time to be in an outage; ``_out`` keeps the whole
+    outage, known afterwards, for qc_book_outage_s."""
+    blank = in_outage(photos, outages, causal=True).alias("_blank")
     cols = [c for c in photos.columns if c not in ("time", "valid")]
-    return photos.with_columns(out).with_columns(
-        (pl.col("valid") & ~pl.col("_out")).alias("valid"),
-        *[pl.when(~pl.col("_out")).then(pl.col(c)).alias(c) for c in cols])
+    return photos.with_columns(in_outage(photos, outages), blank).with_columns(
+        (pl.col("valid") & ~pl.col("_blank")).alias("valid"),
+        *[pl.when(~pl.col("_blank")).then(pl.col(c)).alias(c) for c in cols]).drop("_blank")
+
+
+def book_age(paths: list[str], ends_ms: np.ndarray) -> np.ndarray:
+    """Seconds from the last order-book message strictly before each time in ``ends_ms``
+    (sorted) to that time; NaN before the first message. Known at the time, unlike outages."""
+    out = np.full(len(ends_ms), np.nan)
+    last, k = None, 0
+    for p in paths:
+        t = io.read_parquet(p, columns=["event_time"])
+        if t.is_empty():
+            continue
+        t = t.select(to_datetime_us("event_time").dt.epoch("ms")).to_series().unique().sort().to_numpy()
+        while k < len(ends_ms) and ends_ms[k] <= t[-1]:
+            i = int(np.searchsorted(t, ends_ms[k], side="left")) - 1
+            prev = t[i] if i >= 0 else last
+            if i >= 0 and last is not None:
+                prev = max(prev, last)
+            if prev is not None:
+                out[k] = (ends_ms[k] - prev) / 1000
+            k += 1
+        last = int(t[-1]) if last is None else max(last, int(t[-1]))
+    if last is not None:
+        out[k:] = (ends_ms[k:] - last) / 1000
+    return out
 
 
 def _bars(photos: pl.DataFrame, bar_seconds: int) -> pl.DataFrame:
@@ -113,7 +144,10 @@ def run_job(job: dict) -> dict:
         writer = PhotoWriter(job["data_root"], sid, lo, hi) if job.get("save_photos") else None
         outages, book_bars = [], []
         if job["with_book"]:
-            files = [p for _, _, p in raw_hours(job["raw_root"], venue, "orderbook", vsym, lead, last, known)]
+            # the day after too: a reconnect just after midnight shows the silence before it was an outage
+            files = [p for _, _, p in raw_hours(job["raw_root"], venue, "orderbook", vsym, lead,
+                                                last + timedelta(days=1), known)]
+            # end at midnight still: a silence running into a day with no files yet is not an outage
             outages = find_outages(files, int(lo.timestamp() * 1000) - 86_400_000, int(hi.timestamp() * 1000))
 
         def sink(photos):
@@ -134,7 +168,11 @@ def run_job(job: dict) -> dict:
             feats = feats.drop([c for c in bb.columns if c != "time" and c in order]).join(bb, on="time", how="left")
             feats = feats.with_columns(((pl.col("mid_last") - pl.col("close")).abs() / pl.col("close") * 1e4)
                                        .alias("qc_mid_trade_gap_bps"))
-            feats = feats.select(order + ["qc_book_outage_s"])
+            # a bar the book files don't reach at all (a missing hour) was lost whole
+            feats = feats.select(order + ["qc_book_outage_s"]).with_columns(
+                pl.col("qc_book_outage_s").fill_null(float(cfg.bar_seconds)))
+        elif job["with_book"]:             # not one book hour in the month: all of it was lost
+            feats = feats.with_columns(pl.lit(float(cfg.bar_seconds)).alias("qc_book_outage_s"))
         if venue in PERPS:
             feats = add_perp_columns(feats, job["raw_root"], venue, vsym, lead, last, cfg.bar_seconds, cfg.windows_s)
         feats = feats.filter((pl.col("time") > lo) & (pl.col("time") <= hi))
@@ -167,7 +205,7 @@ def extra_path(data_root: str, sid: str, ym: str) -> str:
 def add_extra(job: dict, result: dict) -> dict:
     """Add the ``extra`` columns to a month that ``run_job`` just wrote. The file
     under extra_state/ is written last: without it the month is not finished."""
-    from .extra import build_extra
+    from .extra import EMPTY_TAIL, NoBook, build_extra
     t0 = time.monotonic()
     sid, ym = job["sid"], job["ym"]
     try:
@@ -183,9 +221,18 @@ def add_extra(job: dict, result: dict) -> dict:
         tail = io.read_parquet(prev) if state is not None and io.exists(prev) else None
         lead = first - timedelta(days=1)
         ms = lambda d: int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp() * 1000)  # noqa: E731
-        files = [p for _, _, p in raw_hours(job["raw_root"], ex, "orderbook", vsym, lead, last, known)]
+        files = [p for _, _, p in raw_hours(job["raw_root"], ex, "orderbook", vsym, lead, last + timedelta(days=1), known)]
         outages = find_outages(files, ms(lead), ms(last + timedelta(days=1)))
-        cols, tail = build_extra(job["raw_root"], venue, vsym, first, last, cfg, known, state, outages, tail)
+        try:
+            cols, tail = build_extra(job["raw_root"], venue, vsym, first, last, cfg, known, state, outages, tail)
+        except NoBook as e:
+            # trades but no order book this month: the extra columns are empty, the month is
+            # still finished, and later months go on (from a fresh lead-in, as tail is empty)
+            from .extra import columns
+            cols = pl.DataFrame({"time": io.read_parquet(job["out"])["time"]}).with_columns(
+                [pl.lit(None, pl.Float64).alias(c) for c in columns(cfg.windows_s)])
+            tail = pl.DataFrame(schema=EMPTY_TAIL)
+            result["detail"] = f"extra columns empty: {e}"
         feats = io.read_parquet(job["out"]).sort("time")
         if "qc_book_outage_s" not in feats.columns:
             secs = pl.DataFrame({"time": pl.datetime_range(feats["time"][0] - timedelta(seconds=cfg.bar_seconds - 1),
@@ -196,6 +243,13 @@ def add_extra(job: dict, result: dict) -> dict:
             feats = feats.join(secs.group_by(bar.alias("time")).agg(
                 pl.col("_out").sum().cast(pl.Float64).alias("qc_book_outage_s")), on="time", how="left")
         feats = feats.join(cols, on="time", how="left").sort("time")
+        feats = feats.with_columns(pl.Series("book_age_s", book_age(files, feats["time"].dt.epoch("ms").to_numpy()))
+                                   .fill_nan(None))
+        if "qc_trades_present" in feats.columns:
+            # like the study's trade columns: no trade file for the hour means unknown, not zero
+            trade_cols = [c for c in feats.columns if c.startswith(("eff_spread_bps", "trade_gap_cv_"))]
+            feats = feats.with_columns([pl.when(pl.col("qc_trades_present")).then(pl.col(c)).alias(c)
+                                        for c in trade_cols])
         io.write_parquet(feats, job["out"])
         io.write_parquet(tail, prev.replace(f"{job['prev_ym']}.parquet", f"{ym}.parquet"))
     except Exception as e:  # noqa: BLE001 — report, keep the other jobs going

@@ -194,7 +194,7 @@ def test_trade_and_jump_formulas():
     tr = pl.DataFrame({"time": us, "price": [100 + rng.uniform(-1, 1) for _ in us], "qty": [rng.uniform(1, 2) for _ in us],
                        "is_buyer_maker": [rng.random() < .5 for _ in us]}).with_columns(
         pl.col("time").cast(pl.Datetime("us")).dt.replace_time_zone("UTC"))
-    b = trade_bars(tr, pl.DataFrame(mids, schema=["time", "mid"], orient="row"), 60, []).sort("time")
+    b = trade_bars(tr, pl.DataFrame(mids, schema=["time", "mid"], orient="row"), 60, [])[0].sort("time")
     end = US + 300_000_000
     win = b.filter(pl.col("time").dt.epoch("us") <= end)
     num = den = 0.0
@@ -232,7 +232,7 @@ def test_study_columns_unchanged_and_sides_add_up(tmp_path):
     want = pl.read_parquet(GOLD / "expected_features.parquet")
     assert f.columns[:len(want.columns)] == want.columns
     assert_same(f.select(want.columns), want)
-    assert f.columns[len(want.columns):] == ["qc_book_outage_s", *columns((60, 300, 900))]
+    assert f.columns[len(want.columns):] == ["qc_book_outage_s", *columns((60, 300, 900)), "book_age_s"]
     for k in (2, 5, 10):
         d = (f[f"bid_depth_{k}bps_mean"] + f[f"ask_depth_{k}bps_mean"] - f[f"book_depth_{k}bps_mean"]).abs().max()
         assert d < 1e-6 * f[f"book_depth_{k}bps_mean"].max()

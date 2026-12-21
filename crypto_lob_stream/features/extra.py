@@ -51,6 +51,12 @@ from ._maic.timegrid import seconds_to_bars
 MIN_VALID = 0.9
 JUMP_STEP_S = 10
 TAIL_BARS = 1440                  # internal bars kept for the next month's rolling windows
+TRADE_SUMS = ("_es", "_ev", "_ng", "_dt1", "_dt2")
+EMPTY_TAIL = {"time": pl.Datetime("us", "UTC")}   # a month with no book: typed, so it reads back
+
+
+class NoBook(Exception):
+    """No order-book hour could be used for the month (not a file that failed to read)."""
 SLIPS = [f"{int(n // 1000)}k" for n in K.SIZES]
 FLOWS = ["ofi_book_l1_quote", "ofi_book_l5_quote", "ofi_book_l10_quote",
          "bid_added_quote", "bid_removed_quote", "ask_added_quote", "ask_removed_quote"]
@@ -68,12 +74,18 @@ class Book:
             p = np.array(sorted(lv, key=lambda x: x * sign), dtype=float)
             self.side.append([p * sign, np.array([lv[x] for x in p.tolist()], dtype=float),
                               np.array([tm.get(x, -1) for x in p.tolist()], dtype=np.int64)])
+        self.top, self.acc = np.full((4, K.TOP), np.nan), np.zeros(7)
+        self.untrusted_since = None    # time (us) of the last mid, if the book couldn't be trusted then
         if state:
             self.st[K.VALID] = int(state.valid)
             self.st[K.LAST] = K.NONE if state.last_final_id is None else state.last_final_id
             self.st[K.HEAL] = state.heal_until_us
             self.st[K.NB], self.st[K.NA] = len(state.bids), len(state.asks)
-        self.top, self.acc = np.full((4, K.TOP), np.nan), np.zeros(7)
+            if len(state.bids) and len(state.asks) and state.valid:
+                # the best levels as the month ended, so the new month's first message
+                # counts in the order flow like any other
+                K._remember(*self.side[0][:2], len(state.bids), *self.side[1][:2], len(state.asks), self.top)
+                self.st[K.TOPOK] = 1
 
     def replay(self, rows: pl.DataFrame, start: datetime, end: datetime, cfg: FeatureConfig, chain_mode: int):
         """One sample a second in [start, end). Returns (samples, mid-price changes)."""
@@ -84,20 +96,27 @@ class Book:
         us = lambda d: int(d.timestamp()) * 1_000_000  # noqa: E731
         n_out = (us(end) - us(start)) // 1_000_000
         out, ok = np.full((n_out, 7 + len(K.SAMPLES)), np.nan), np.zeros(n_out, np.bool_)
-        mids = np.zeros((n + 1, 2))
+        mids = np.zeros((2 * n + 3, 2))             # a message adds one mid, and healing ending after it one more
+        nm0 = 0
+        if self.untrusted_since is not None:          # the last replay ended without a mid: carry that on
+            mids[0] = (self.untrusted_since, np.nan)
+            nm0 = 1
         ids = [rows[c].fill_null(K.NONE).cast(pl.Int64).to_numpy()
                for c in ("first_update_id", "final_update_id", "prev_final_update_id")]
         j, nm = K.replay(rows["time"].dt.epoch("us").to_numpy(), (rows["event_type"] == "snapshot").cast(pl.Int8).to_numpy(),
                          (rows["side"] == "bid").cast(pl.Int8).to_numpy(), rows["price"].to_numpy(), rows["qty"].to_numpy(),
                          *ids, *self.side[0], *self.side[1], self.st, self.top, self.acc, us(start), 1_000_000, us(end),
-                         out, ok, mids, np.array(K.SIZES), np.array(K.BANDS), int(cfg.book_heal_seconds * 1e6),
+                         out, ok, mids, nm0, np.array(K.SIZES), np.array(K.BANDS), int(cfg.book_heal_seconds * 1e6),
                          bool(cfg.book_repair), chain_mode)
         self.side = [[x[:int(self.st[c])].copy() for x in self.side[s]] for s, c in ((0, K.NB), (1, K.NA))]
         df = pl.DataFrame({"time": us(start) + np.arange(j) * 1_000_000, "ok": ok[:j],
                            **{c: out[:j, i] for i, c in enumerate(K.SUMS + K.SAMPLES)}})
         df = df.with_columns(pl.col("time").cast(pl.Datetime("us")).dt.replace_time_zone("UTC"),
                              pl.col(pl.Float64).fill_nan(None))
-        m = pl.DataFrame({"time": mids[:nm, 0].astype(np.int64), "mid": mids[:nm, 1]})
+        if nm:
+            self.untrusted_since = int(mids[nm - 1, 0]) if np.isnan(mids[nm - 1, 1]) else None
+        m = pl.DataFrame({"time": mids[nm0:nm, 0].astype(np.int64), "mid": mids[nm0:nm, 1]}) \
+            .with_columns(pl.col("mid").fill_nan(None))      # NaN = the book couldn't be trusted
         return df, m
 
 
@@ -141,14 +160,17 @@ def jump_bars(grid: pl.DataFrame, bar_s: int) -> pl.DataFrame:
         (pl.col("_r") ** 2).sum().alias("_r2"), pl.col("_rr").sum().alias("_rr"), pl.col("_rr").count().alias("_nr"))
 
 
-def trade_bars(tr: pl.DataFrame, mids: pl.DataFrame, bar_s: int, outages: list) -> pl.DataFrame:
-    """Effective spread and trade-gap sums per bar. ``mids``: (us, mid) at every change."""
+def trade_bars(tr: pl.DataFrame, mids: pl.DataFrame, bar_s: int, outages: list, prev_t=None):
+    """Effective spread and trade-gap sums per bar, and the time of the last trade.
+    ``mids``: (us, mid) at every change; ``prev_t``: the last trade of the hour before, if
+    that hour was recorded, so the gap across the hour boundary counts too."""
     tr = tr.filter((pl.col("price") > 0) & (pl.col("qty") > 0)).with_columns(
         pl.col("time").dt.epoch("us").alias("_us")).sort("_us")
     # strictly before the trade: a book message stamped the same instant may already show it
     j = tr.join_asof(mids.select((pl.col("time") + 1).alias("_us"), "mid").sort("_us"), on="_us", strategy="backward")
-    if outages:
-        a = np.array([x[0] for x in outages])
+    if outages:     # no mid once the silence had lasted OUTAGE_MS (known then; the rest only afterwards)
+        from .extended import OUTAGE_MS
+        a = np.array([x[0] + OUTAGE_MS for x in outages])
         b = np.array([x[1] for x in outages])
         ms = j["_us"].to_numpy() // 1000
         i = np.searchsorted(a, ms, side="right") - 1
@@ -159,10 +181,18 @@ def trade_bars(tr: pl.DataFrame, mids: pl.DataFrame, bar_s: int, outages: list) 
     known = pl.col("mid").is_not_null()
     e = j.group_by(_bar_end("time", bar_s, False).alias("time")).agg(
         (es * value).filter(known).sum().alias("_es"), value.filter(known).sum().alias("_ev"))
-    g = tr.select("time").unique().sort("time").with_columns((pl.col("time").diff().dt.total_microseconds() / 1e6).alias("_dt"))
+    t = tr.select("time").unique().sort("time")
+    last_t = t["time"][-1] if t.height else prev_t
+    if prev_t is not None and t.height and prev_t >= t["time"][0]:
+        prev_t = None           # not before this hour's first trade (clocks disagree): no gap to add
+    if prev_t is not None and t.height:
+        t = pl.concat([pl.DataFrame({"time": [prev_t]}, schema=t.schema), t])
+    g = t.with_columns((pl.col("time").diff().dt.total_microseconds() / 1e6).alias("_dt"))
+    if prev_t is not None:
+        g = g.slice(1)                                  # the previous hour's trade: only its gap counts
     g = g.group_by(_bar_end("time", bar_s, False).alias("time")).agg(
         pl.col("_dt").count().alias("_ng"), pl.col("_dt").sum().alias("_dt1"), (pl.col("_dt") ** 2).sum().alias("_dt2"))
-    return e.join(g, on="time", how="full", coalesce=True)
+    return e.join(g, on="time", how="full", coalesce=True), last_t
 
 
 def finish(b: pl.DataFrame, bar_s: int, windows_s) -> pl.DataFrame:
@@ -211,59 +241,152 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     day first); ``tail``: the internal bars returned for that month."""
     from .extended import in_outage
     ex, bar_s = VENUES.get(venue, venue), cfg.bar_seconds
+    if 900 % bar_s:
+        raise ValueError(f"bar_seconds={bar_s} must divide 900: big hours are replayed in 15-minute pieces")
+    lo = datetime(first.year, first.month, first.day, tzinfo=timezone.utc)
+    if tail is not None and tail.is_empty():
+        tail = None
+    if tail is not None:
+        own = tail.filter(~pl.col("_carry_spill")) if "_carry_spill" in tail.columns else tail
+        if own.is_empty() or own["time"].max() != lo:
+            tail = None     # the month before was built only part way: it doesn't reach this one
+    if tail is None:
+        state = None        # nothing to continue from: replay a lead-in day, like a first month
+    carry, carry_acc = _carry_in(tail), _carry_acc_in(tail)
+    spill = None
+    if tail is not None:
+        if "_carry_spill" in tail.columns:
+            spill = tail.filter(pl.col("_carry_spill")).select("time", *[c for c in TRADE_SUMS if c in tail.columns])
+            tail = tail.filter(~pl.col("_carry_spill"))
+        tail = tail.drop([c for c in tail.columns if c.startswith("_carry_")])
     lead = first - timedelta(days=1)
     book, expected = Book(state), None if state is None else state.expected_hour
+    if state is not None and carry_acc is not None:
+        book.acc[:] = carry_acc       # order flow of the month before's last messages, not yet sampled
     start = first if state is not None else lead
     books = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "orderbook", vsym, start, last, known)}
-    trades = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "trades", vsym, lead, last, known)}
-    parts, jumps, tbars, last_mid, last_grid = [], [], [], None, None
+    # from the same day as the books: continuing a month, the day before was done last month
+    # (reading it again would wipe the state carried over from it)
+    trades = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "trades", vsym, start, last, known)}
+    parts, jumps, tbars = [], [], ([] if spill is None or spill.is_empty() else [spill])
+    last_mid, last_grid, last_trade, trade_next = carry
+    if last_mid is not None and last_mid["mid"][0] is None:
+        book.untrusted_since = last_mid["time"][0]   # the month before ended without a mid
     for d, h in sorted(set(books) | set(trades)):
         hs = datetime(d.year, d.month, d.day, h, tzinfo=timezone.utc)
-        mids = [] if last_mid is None else [last_mid]
+        rows, good = None, False
         if (d, h) in books:
             rows, _ = io.with_local_copy(books[d, h], lambda f: read_book_file(f, drop_tob=venue in DROP_TOB))
             if venue in SORT_BY_ID and rows.height and not rows["final_update_id"].drop_nulls().is_sorted():
                 rows = rows.sort("final_update_id", maintain_order=True, nulls_last=True)
-            if raw_hour_check("orderbook", rows, hs)["bad_share"] <= MAX_BAD_SHARE:
-                if expected is not None and hs != expected:
-                    book.st[K.VALID] = 0
-                expected = hs + timedelta(hours=1)
-                pieces = [(hs + timedelta(minutes=15 * q), 15, x) for q, x in _quarters(rows, hs)] \
-                    if rows.height > BIG_HOUR_ROWS else [(hs, 60, rows)]
-                for p0, minutes, x in pieces:
-                    s0 = p0 + timedelta(seconds=1)
-                    sec, m = book.replay(x, s0, s0 + timedelta(minutes=minutes), cfg, CHAIN_MODE.get(venue, 0))
-                    out = in_outage(sec, outages)
-                    sec = sec.with_columns((pl.col("ok") & ~out).alias("ok"))
-                    parts.append(second_bars(sec, bar_s))
-                    g = sec.filter(pl.col("time").dt.epoch("s") % JUMP_STEP_S == 0).select(
-                        "time", pl.when("ok").then("mid").alias("mid"))
-                    g2 = g if last_grid is None else pl.concat([last_grid, g])
-                    jumps.append(jump_bars(g2, bar_s).filter(pl.col("time") > p0))
-                    last_grid = g2.tail(2)
-                    mids.append(m)
-                del rows
+            good = raw_hour_check("orderbook", rows, hs)["bad_share"] <= MAX_BAD_SHARE
+        if not good or (expected is not None and hs != expected):
+            # the book wasn't recorded continuously: nothing from before may be carried
+            # across (a 10-second return or a trade's mid spanning the gap would be wrong)
+            last_mid, last_grid = None, None
+        mids = [] if last_mid is None else [last_mid]
+        if good:
+            if expected is not None and hs != expected:
+                book.st[K.VALID] = 0
+                book.st[K.TOPOK] = 0          # no order flow against the book from before the gap
+            expected = hs + timedelta(hours=1)
+            pieces = [(hs + timedelta(minutes=15 * q), 15, x) for q, x in _quarters(rows, hs)] \
+                if rows.height > BIG_HOUR_ROWS else [(hs, 60, rows)]
+            for p0, minutes, x in pieces:
+                s0 = p0 + timedelta(seconds=1)
+                sec, m = book.replay(x, s0, s0 + timedelta(minutes=minutes), cfg, CHAIN_MODE.get(venue, 0))
+                out = in_outage(sec, outages, causal=True)
+                sec = sec.with_columns((pl.col("ok") & ~out).alias("ok"))
+                parts.append(second_bars(sec, bar_s))
+                g = sec.filter(pl.col("time").dt.epoch("s") % JUMP_STEP_S == 0).select(
+                    "time", pl.when("ok").then("mid").alias("mid"))
+                g2 = g if last_grid is None else pl.concat([last_grid, g])
+                jumps.append(jump_bars(g2, bar_s).filter(pl.col("time") > p0))
+                last_grid = g2.tail(2)
+                mids.append(m)
+        del rows
         m = pl.concat(mids) if mids else pl.DataFrame(schema={"time": pl.Int64, "mid": pl.Float64})
         last_mid = m.tail(1) if m.height else None
         if (d, h) in trades:
             tr = normalize_trades(io.read_parquet(trades[d, h], TRADE_COLS, only_existing=True))
             if tr.height and raw_hour_check("trades", tr, hs)["bad_share"] <= MAX_BAD_SHARE:
-                t = trade_bars(tr, m, bar_s, outages)
+                t, last_trade = trade_bars(tr, m, bar_s, outages, last_trade if trade_next == hs else None)
+                trade_next = hs + timedelta(hours=1)
                 tbars.append(t)
     if not parts:
-        raise FileNotFoundError(f"no raw order book for {venue} {vsym} in {start}..{last}")
+        raise NoBook(f"no raw order book for {venue} {vsym} in {start}..{last}")
     b = pl.concat(parts).unique("time", keep="first")
     jb = pl.concat(jumps).group_by("time").agg(pl.all().sum())
     b = b.join(jb, on="time", how="left")
     if tbars:
         # a bar can be split between two hour files
-        tb = pl.concat(tbars).group_by("time").agg(pl.all().sum())
+        tb = pl.concat(tbars, how="diagonal_relaxed").group_by("time").agg(pl.all().sum())
         b = b.join(tb, on="time", how="full", coalesce=True)
     else:
         b = b.with_columns([pl.lit(None, pl.Float64).alias(c) for c in ("_es", "_ev", "_ng", "_dt1", "_dt2")])
+    # A trade received just before midnight can carry the exchange's time just after it, and
+    # land in a bar of the next month: keep the month's bars to the month, or the next month
+    # gets that bar twice.
+    # Its sums are handed to the next month instead, which adds them once to that bar.
+    hi = datetime(last.year, last.month, last.day, tzinfo=timezone.utc) + timedelta(days=1)
+    spill_out = b.filter(pl.col("time") > hi).select("time", *TRADE_SUMS)
+    b = b.filter(pl.col("time") <= hi)
     if tail is not None:
-        lo = datetime(first.year, first.month, first.day, tzinfo=timezone.utc)
+        # Trades the exchange stamped before midnight but that arrived after it are in this
+        # month's first file: add them to the bar the month before ended on.
+        early = b.filter(pl.col("time") <= lo).select("time", *[pl.col(c).alias(f"_e{c}") for c in TRADE_SUMS])
+        if early.height:
+            tail = tail.join(early, on="time", how="left").with_columns(
+                [pl.when(pl.col(c).is_null() & pl.col(f"_e{c}").is_null()).then(None)
+                 .otherwise(pl.col(c).fill_null(0) + pl.col(f"_e{c}").fill_null(0)).alias(c) for c in TRADE_SUMS]
+            ).drop([f"_e{c}" for c in TRADE_SUMS])
         b = pl.concat([tail, b.filter(pl.col("time") > lo)], how="diagonal_relaxed")
     b = b.sort("time").upsample("time", every=f"{bar_s}s")
     done = finish(b, bar_s, cfg.windows_s)
-    return done.select("time", *columns(cfg.windows_s)), b.tail(TAIL_BARS)
+    return done.select("time", *columns(cfg.windows_s)), _carry_out(b.tail(TAIL_BARS), last_mid, last_grid,
+                                                                    last_trade, trade_next, spill_out, book.acc)
+
+
+def _carry_out(tail: pl.DataFrame, last_mid, last_grid, last_trade, trade_next, spill=None, acc=None) -> pl.DataFrame:
+    """The next month's starting point, stored with the internal bars: the last mid, the last
+    two 10-second mids and the last trade, as the month ended, and the trade sums of bars
+    after the month (rows with _carry_spill set)."""
+    def at(df, i, col):
+        return df[col][i] if df is not None and df.height > i else None
+    grid = last_grid if last_grid is not None and last_grid.height == 2 else None
+    tail = tail.with_columns(pl.lit(False).alias("_carry_spill"))
+    if spill is not None and spill.height:
+        tail = pl.concat([tail, spill.with_columns(pl.lit(True).alias("_carry_spill"))], how="diagonal_relaxed")
+    return tail.with_columns(
+        pl.lit(at(last_mid, 0, "time"), pl.Int64).alias("_carry_mid_t"),
+        pl.lit(at(last_mid, 0, "mid"), pl.Float64).alias("_carry_mid"),
+        pl.lit(at(grid, 0, "time"), pl.Datetime("us", "UTC")).alias("_carry_g0_t"),
+        pl.lit(at(grid, 0, "mid"), pl.Float64).alias("_carry_g0"),
+        pl.lit(at(grid, 1, "time"), pl.Datetime("us", "UTC")).alias("_carry_g1_t"),
+        pl.lit(at(grid, 1, "mid"), pl.Float64).alias("_carry_g1"),
+        pl.lit(last_trade, pl.Datetime("us", "UTC")).alias("_carry_trade_t"),
+        pl.lit(trade_next, pl.Datetime("us", "UTC")).alias("_carry_trade_next"),
+        *[pl.lit(None if acc is None else float(acc[i]), pl.Float64).alias(f"_carry_acc_{i}") for i in range(7)])
+
+
+def _carry_acc_in(tail):
+    """Order flow counted after the month before's last sample, or None (older tails)."""
+    if tail is None or "_carry_acc_0" not in tail.columns:
+        return None
+    r = tail.row(-1, named=True)
+    acc = [r[f"_carry_acc_{i}"] for i in range(7)]
+    return None if any(x is None for x in acc) else np.array(acc, dtype=float)
+
+
+def _carry_in(tail):
+    """(last mid, last grid, last trade, hour the next trade file must start) from a tail
+    written by _carry_out; Nones for a tail from 0.14.0 or earlier."""
+    if tail is None or "_carry_trade_next" not in tail.columns:
+        return None, None, None, None
+    r = tail.row(-1, named=True)
+    mid = None if r["_carry_mid_t"] is None else pl.DataFrame(
+        {"time": [r["_carry_mid_t"]], "mid": [r["_carry_mid"]]}, schema={"time": pl.Int64, "mid": pl.Float64})
+    grid = None if r["_carry_g0_t"] is None else pl.DataFrame(
+        {"time": [r["_carry_g0_t"], r["_carry_g1_t"]], "mid": [r["_carry_g0"], r["_carry_g1"]]},
+        schema={"time": pl.Datetime("us", "UTC"), "mid": pl.Float64})
+    return mid, grid, r["_carry_trade_t"], r["_carry_trade_next"]
