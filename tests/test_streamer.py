@@ -356,11 +356,16 @@ def test_apply_credentials_missing_file(tmp_path, monkeypatch):
         apply_credentials(str(tmp_path / "nonexistent.json"))
 
 
-def test_apply_credentials_env_already_set(monkeypatch):
+def test_apply_credentials_env_already_set(monkeypatch, tmp_path):
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/already/set.json")
-    # Should not raise even though file doesn't exist -- env takes precedence
-    apply_credentials("/some/other/path.json")
+    apply_credentials()                                  # nothing given: the environment is kept
     assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "/already/set.json"
+    key = tmp_path / "key.json"
+    key.write_text("{}")
+    apply_credentials(str(key))                          # --credentials typed: it wins, as its help says
+    assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == str(key.resolve())
+    with pytest.raises(FileNotFoundError):               # and a wrong path is an error, not ignored
+        apply_credentials("/some/other/path.json")
 
 
 def test_gcs_connection_no_library(monkeypatch):

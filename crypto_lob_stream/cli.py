@@ -106,13 +106,13 @@ def run_config():
 
 def run_manifest(root: str, out: str = None):
     from pathlib import Path
-    from .manifest import build_manifest, summarize_by_day, write_manifest
+    from .manifest import DAY_FIELDS, build_manifest, summarize_by_day, write_manifest
 
     rows = build_manifest(root)
     out_path = Path(out) if out else Path(root) / "MANIFEST.csv"
     by_day = out_path.with_name(out_path.stem + "_by_day" + out_path.suffix)
     write_manifest(rows, str(out_path))
-    write_manifest(summarize_by_day(rows), str(by_day))
+    write_manifest(summarize_by_day(rows), str(by_day), fields=DAY_FIELDS)
     total = sum(r["bytes"] for r in rows)
     print(f"{len(rows):,} files, {total / 1e6:,.1f} MB -> {out_path} and {by_day}")
 
@@ -198,7 +198,9 @@ def main():
         "stream",
         help="Start streaming (default command).",
     )
-    _add_stream_args(stream_parser)
+    # The subcommand's defaults are suppressed: flags typed before `stream` (on the root
+    # parser) would otherwise be silently replaced by the subcommand's own defaults.
+    _add_stream_args(stream_parser, suppress_defaults=True)
 
     # Also attach stream args directly to the root parser so users can run
     # `crypto-lob-stream --assets BTCUSDT` without typing `stream` explicitly.
@@ -269,7 +271,12 @@ def run_features(args):
         sys.exit("some months failed; see the lines above")
     if args.events:
         for s in args.series:
-            labels, events = stress_events(read_features(args.out, s), asset=s)
+            try:
+                feats = read_features(args.out, s)
+            except FileNotFoundError:           # nothing recorded for it yet: carry on with the others
+                print(f"{s}: no features built, so no events", flush=True)
+                continue
+            labels, events = stress_events(feats, asset=s)
             Path(args.out, "events").mkdir(parents=True, exist_ok=True)
             Path(args.out, "labels").mkdir(parents=True, exist_ok=True)
             events.write_parquet(Path(args.out, "events", f"{s}.parquet"))
@@ -277,7 +284,7 @@ def run_features(args):
             print(f"{s}: {events.height} stress events", flush=True)
 
 
-def _add_stream_args(p: argparse.ArgumentParser):
+def _add_stream_args(p: argparse.ArgumentParser, suppress_defaults: bool = False):
     p.add_argument(
         "--assets",
         default=None,
@@ -411,6 +418,10 @@ def _add_stream_args(p: argparse.ArgumentParser):
         default="./logs",
         help="Directory for rotating log files (default: ./logs)",
     )
+    if suppress_defaults:
+        for action in p._actions:
+            if action.dest != "help":
+                action.default = argparse.SUPPRESS
 
 
 def _parse_exchanges_spec(spec: str) -> list:
@@ -480,7 +491,7 @@ def _run_stream(args):
                 file=sys.stderr,
             )
             sys.exit(1)
-        # Apply credentials (explicit flag > saved config > env var)
+        # Apply credentials (explicit flag > env var > saved config)
         try:
             apply_credentials(credentials)
         except FileNotFoundError as e:
