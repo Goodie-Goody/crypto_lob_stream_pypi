@@ -199,3 +199,79 @@ def test_a_kraken_file_with_an_old_name_but_new_updates_is_read(tmp_path):
     row = {**_diff(snap_ts - 300_000, snap_ts + 500, 100.0, 4.0, ex, a), "first_update_id": snap_ts + 500}
     _write(tmp_path, "depth", ex, a, "2026-06-01-000600", [row], DEPTH_SCHEMA)
     assert reconstruct(str(tmp_path), ex, a).bids == {100.0: 4.0}
+
+
+# ── Round 3 (Gemini on #55) ─────────────────────────────────────────────────
+
+def test_a_reset_seconds_before_the_snapshot_does_not_start_the_replay(tmp_path):
+    import warnings
+    ex, a = "bybit", "BTCUSDT"
+    snap_ts = T0 + 35_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-000035", _snap(snap_ts, 1, [(60000.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-000500", [
+        _diff(T0 + 10_100, 2, 70000.0, 7.0, ex, a),             # after an earlier reset, 25 s before
+        _diff(T0 + 10_200, 3, 50000.0, 9.0, ex, a),
+        _diff(snap_ts + 100, 2, 60000.0, 3.0, ex, a),           # after this one
+    ], DEPTH_SCHEMA)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 3.0}
+
+
+def test_a_second_connection_replaying_the_same_ids_is_not_applied_twice(tmp_path):
+    ex, a = "bybit", "BTCUSDT"
+    snap_ts = T0 + 20_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-000020",
+           _snap(snap_ts, 10, [(102.0, 1.0), (101.0, 1.0), (100.0, 1.0)], ex, a), SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-000500", [
+        _diff(snap_ts - 500, 11, 98.0, 1.0, ex, a),             # the first connection, just before
+        _diff(snap_ts - 400, 12, 99.0, 1.0, ex, a),
+        _diff(snap_ts - 300, 13, 100.0, 0.0, ex, a),
+        _diff(snap_ts + 100, 11, 98.0, 1.0, ex, a),             # the new connection: the same updates
+        _diff(snap_ts + 200, 12, 99.0, 1.0, ex, a),
+        _diff(snap_ts + 300, 13, 100.0, 0.0, ex, a),
+        _diff(snap_ts + 400, 14, 98.0, 0.0, ex, a),
+    ], DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a, max_depth=3).bids == {102.0: 1.0, 101.0: 1.0}   # no ghost 99
+
+
+def test_updates_from_before_a_reset_in_a_later_named_file_are_left_out(tmp_path):
+    import pytest
+    ex, a = "bybit", "BTCUSDT"
+    snap_ts = T0 + 602_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001002", _snap(snap_ts, 1, [(60000.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001003", [_diff(snap_ts + 500, 2, 60000.0, 3.0, ex, a)],
+           DEPTH_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001005", [_diff(snap_ts - 2_000, 500_000, 70000.0, 99.0, ex, a)],
+           DEPTH_SCHEMA)                                          # saved before a clock step back
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001500", [_diff(snap_ts + 9_000, 3, 60000.0, 4.0, ex, a)],
+           DEPTH_SCHEMA)
+    with pytest.warns(UserWarning, match="don't follow on"):
+        assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 4.0}
+
+
+def test_with_nothing_linked_the_book_is_the_snapshot_not_older_updates(tmp_path):
+    import pytest
+    ex, a = "bybit", "BTCUSDT"
+    snap_ts = T0 + 600_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(snap_ts, 1, [(60000.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001000", [
+        _diff(snap_ts, 500_001, 60000.0, 99.0, ex, a),           # from before the reset, same millisecond
+        _diff(snap_ts + 500, 3, 60000.0, 3.0, ex, a),            # u=2 was lost
+    ], DEPTH_SCHEMA)
+    with pytest.warns(UserWarning, match="snapshot alone"):
+        assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 1.0}
+
+
+def test_a_compacted_day_and_a_later_flush_are_read_in_time_order(tmp_path):
+    ex, a = "binance", "BTCUSDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01", _snap(T0, 100, [(100.0, 5.0)], ex, a), SNAPSHOT_SCHEMA)
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-180500", _snap(T0 + 64_800_000, 500, [(100.0, 2.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01", [_diff(T0 + 1, 101, 100.0, 9.0, ex, a)], DEPTH_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-180500", [_diff(T0 + 64_800_001, 501, 100.0, 3.0, ex, a)],
+           DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {100.0: 3.0}
