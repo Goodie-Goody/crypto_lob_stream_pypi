@@ -272,9 +272,18 @@ def reconstruct(
     # if nothing linked)
     alt = copy.deepcopy(book) if exchange in CHAINED and not our_clock else None
     for f in sorted(depth_dir.glob("*.parquet")):
-        flushed = _flush_time_ms(f)
-        if not our_clock and flushed is not None and flushed + 1000 + FILE_SLACK_MS <= earliest:
-            continue            # saved well before the snapshot: nothing in it can come after
+        if our_clock:
+            pass                # Coinbase (and Kraken without its times): every file is read
+        elif exchange == "kraken" or exchange in REST_SNAPSHOT:
+            # The exchange's own ids decide (Kraken's are its times; Binance's never restart),
+            # read from the file's stored statistics, so our clock is never trusted here.
+            top = _max_id(f)
+            if top is not None and (top < snapshot_anchor_id if exchange == "kraken" else top <= snapshot_anchor_id):
+                continue
+        else:
+            flushed = _flush_time_ms(f)
+            if flushed is not None and flushed + 1000 + FILE_SLACK_MS <= earliest:
+                continue        # saved well before the snapshot: nothing in it can come after
         rows = pq.read_table(str(f)).to_pylist()
         if our_clock:
             # The updates carry the exchange's time and the snapshot ours, so the ids can't
@@ -321,7 +330,14 @@ def reconstruct(
             if alt is not None:
                 alt.apply_diffs(sorted((r for r in rows if r["timestamp_ms"] >= earliest
                                         and r["last_update_id"] > snapshot_anchor_id), key=lambda r: r["last_update_id"]))
-        else:
+        elif exchange in REST_SNAPSHOT:
+            # Binance never restarts its counter, so the ids alone decide: an update newer than
+            # the snapshot follows it, however our clock moved meanwhile.
+            rows = [r for r in rows if r["last_update_id"] > snapshot_anchor_id]
+            rows.sort(key=lambda r: r["last_update_id"])
+            if rows:
+                book.apply_diffs(rows)
+        else:                   # any other exchange with sequence ids: received after the snapshot, newer ids
             rows = [r for r in rows if r["timestamp_ms"] >= earliest and r["last_update_id"] > snapshot_anchor_id]
             rows.sort(key=lambda r: r["last_update_id"])
             if rows:
@@ -352,3 +368,22 @@ def _link_offset(exchange: str) -> int:
     from .exchanges import _EXCHANGES
     cls = _EXCHANGES.get(exchange)
     return getattr(cls, "sequence_link_offset", 1) if cls else 1
+
+
+def _max_id(path: Path) -> Optional[int]:
+    """The largest last_update_id in a file, from its row-group statistics (nothing is read),
+    or None if a file doesn't store them."""
+    try:
+        meta = pq.ParquetFile(str(path)).metadata
+        col = meta.schema.to_arrow_schema().get_field_index("last_update_id")
+        if col < 0 or meta.num_row_groups == 0:
+            return None
+        tops = []
+        for g in range(meta.num_row_groups):
+            st = meta.row_group(g).column(col).statistics
+            if st is None or not st.has_min_max:
+                return None
+            tops.append(st.max)
+        return max(tops)
+    except Exception:
+        return None
