@@ -75,6 +75,7 @@ class Book:
             self.side.append([p * sign, np.array([lv[x] for x in p.tolist()], dtype=float),
                               np.array([tm.get(x, -1) for x in p.tolist()], dtype=np.int64)])
         self.top, self.acc = np.full((4, K.TOP), np.nan), np.zeros(7)
+        self.untrusted_since = None    # time (us) of the last mid, if the book couldn't be trusted then
         if state:
             self.st[K.VALID] = int(state.valid)
             self.st[K.LAST] = K.NONE if state.last_final_id is None else state.last_final_id
@@ -95,20 +96,26 @@ class Book:
         us = lambda d: int(d.timestamp()) * 1_000_000  # noqa: E731
         n_out = (us(end) - us(start)) // 1_000_000
         out, ok = np.full((n_out, 7 + len(K.SAMPLES)), np.nan), np.zeros(n_out, np.bool_)
-        mids = np.zeros((2 * n + 2, 2))             # a message adds one mid, and healing ending after it one more
+        mids = np.zeros((2 * n + 3, 2))             # a message adds one mid, and healing ending after it one more
+        nm0 = 0
+        if self.untrusted_since is not None:          # the last replay ended without a mid: carry that on
+            mids[0] = (self.untrusted_since, np.nan)
+            nm0 = 1
         ids = [rows[c].fill_null(K.NONE).cast(pl.Int64).to_numpy()
                for c in ("first_update_id", "final_update_id", "prev_final_update_id")]
         j, nm = K.replay(rows["time"].dt.epoch("us").to_numpy(), (rows["event_type"] == "snapshot").cast(pl.Int8).to_numpy(),
                          (rows["side"] == "bid").cast(pl.Int8).to_numpy(), rows["price"].to_numpy(), rows["qty"].to_numpy(),
                          *ids, *self.side[0], *self.side[1], self.st, self.top, self.acc, us(start), 1_000_000, us(end),
-                         out, ok, mids, np.array(K.SIZES), np.array(K.BANDS), int(cfg.book_heal_seconds * 1e6),
+                         out, ok, mids, nm0, np.array(K.SIZES), np.array(K.BANDS), int(cfg.book_heal_seconds * 1e6),
                          bool(cfg.book_repair), chain_mode)
         self.side = [[x[:int(self.st[c])].copy() for x in self.side[s]] for s, c in ((0, K.NB), (1, K.NA))]
         df = pl.DataFrame({"time": us(start) + np.arange(j) * 1_000_000, "ok": ok[:j],
                            **{c: out[:j, i] for i, c in enumerate(K.SUMS + K.SAMPLES)}})
         df = df.with_columns(pl.col("time").cast(pl.Datetime("us")).dt.replace_time_zone("UTC"),
                              pl.col(pl.Float64).fill_nan(None))
-        m = pl.DataFrame({"time": mids[:nm, 0].astype(np.int64), "mid": mids[:nm, 1]}) \
+        if nm:
+            self.untrusted_since = int(mids[nm - 1, 0]) if np.isnan(mids[nm - 1, 1]) else None
+        m = pl.DataFrame({"time": mids[nm0:nm, 0].astype(np.int64), "mid": mids[nm0:nm, 1]}) \
             .with_columns(pl.col("mid").fill_nan(None))      # NaN = the book couldn't be trusted
         return df, m
 
@@ -263,6 +270,8 @@ def build_extra(raw_root: str, venue: str, vsym: str, first: date, last: date, c
     trades = {(d, h): p for d, h, p in raw_hours(raw_root, ex, "trades", vsym, start, last, known)}
     parts, jumps, tbars = [], [], ([] if spill is None or spill.is_empty() else [spill])
     last_mid, last_grid, last_trade, trade_next = carry
+    if last_mid is not None and last_mid["mid"][0] is None:
+        book.untrusted_since = last_mid["time"][0]   # the month before ended without a mid
     for d, h in sorted(set(books) | set(trades)):
         hs = datetime(d.year, d.month, d.day, h, tzinfo=timezone.utc)
         rows, good = None, False
