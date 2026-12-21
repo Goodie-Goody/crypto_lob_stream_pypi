@@ -625,7 +625,9 @@ def test_binance_futures_parse_depth_falls_back_to_U_without_pu():
         "data": {"U": 1000, "u": 1010, "b": [["65000.0", "0.5"]], "a": []},
     }
     out = bf.parse_message(raw)
-    assert out[0]["first_update_id"] == 1000
+    # U - 1 stands in for pu (the previous message's u): with sequence_link_offset 0,
+    # falling back to U itself made every continuous message look like a gap of 1.
+    assert out[0]["first_update_id"] == 999
 
 
 def test_binance_futures_parse_funding():

@@ -49,7 +49,9 @@ def test_open_interest_needs_a_new_figure():
     _tick(ex, T, "snapshot", **FULL)
     assert _tick(ex, T + 100, openInterestValue="3360000001")[1] == []           # only the price moved
     _, oi = _tick(ex, T + 200, openInterest="70001")
-    assert oi[0]["open_interest"] == 70001 and oi[0]["open_interest_value"] == 3360000001
+    # the value sent at T + 100 was for 70000.1 contracts: scaled to the new figure, not reused as is
+    assert oi[0]["open_interest"] == 70001
+    assert oi[0]["open_interest_value"] == pytest.approx(3360000001 * 70001 / 70000.1)
     assert _tick(ex, T + 300, openInterest="")[1] == []
 
 

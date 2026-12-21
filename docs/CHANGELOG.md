@@ -14,6 +14,13 @@
 - A snapshot that could not be saved is reported as such, not as "stored", and REST snapshots are written without pausing the feeds.
 - A row that doesn't fit its table (e.g. a number too big) is set aside in `_unwritable/` as JSON instead of blocking its whole table from being saved. New `max_buffer_rows` caps what is kept in memory while writes keep failing.
 - Google Cloud output (still being removed in 1.0): an outage no longer uploads rows twice, fallback files for `binance_futures`, `okx_swap`, `bybit_linear`, `open_interest` and the other names with `_` go back to the right place, Kraken's are no longer missed, repeated name clashes get `_dup1`, `_dup2`..., and no temporary files are left behind.
+- **Coinbase:** the trade Coinbase repeats on every connect (`last_match`) is no longer saved again. It is kept only when it is a trade missed while reconnecting. Updates with an unknown side or no product are skipped, not saved as asks.
+- **Funding settlements** already saved are no longer saved again after a restart (the poll returns the last 10).
+- **OKX:** an empty field (`""`, OKX's way of saying "no value") no longer drops the row or the connection.
+- **Bybit:** trade ids too big for the table are hashed like text ids instead of blocking the trade file. A linear open-interest reading that arrives without its value no longer takes an older value as is; it is scaled to the new figure.
+- **Binance Futures:** an error reply from the funding or open-interest poller is logged as an error, not taken for "no data". Depth updates without `pu` no longer look like gaps.
+- **Kraken:** the book checksum reads numbers written with an exponent (`1e-05`), and the trade subscription says "no snapshot" outright.
+- Times with other than 3 or 6 decimal places are read on Python 3.10 too.
 
 ## 0.14.0
 

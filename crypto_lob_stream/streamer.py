@@ -13,6 +13,8 @@ from typing import Callable, List, Literal, Optional
 
 import aiohttp
 import websockets
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from .exchanges import Exchange, get_exchange
 from .schemas import (
@@ -668,6 +670,9 @@ class LOBStreamer:
             self._book_ticker_buffer[key].append(clean)
 
         elif rtype == "funding_settlement":
+            if key not in self._funding_settled_seen:
+                # after a restart: the poll returns the last 10 settlements, already saved
+                self._funding_settled_seen[key] = self._last_settlement_saved(exchange_name, asset)
             seen = self._funding_settled_seen.get(key)
             if seen is not None and record["exchange_ts"] <= seen:
                 return
@@ -680,6 +685,23 @@ class LOBStreamer:
                 "funding_rate": record["funding_rate"],
                 "mark_price":   record.get("mark_price"),
             })
+
+    def _last_settlement_saved(self, exchange_name: str, asset: str):
+        """The newest settlement time already in the output folder, or None."""
+        if self.output != "local":
+            return None
+        folder = Path(self.output_dir) / "funding_settlements" / exchange_name / asset
+        newest = None
+        for f in sorted(folder.glob("*.parquet"))[-5:]:        # a few days of settlements at most
+            try:
+                col = pq.read_table(f, columns=["exchange_ts"]).column("exchange_ts")
+                top = pc.max(col).as_py()
+            except Exception as e:
+                logger.warning(f"Could not read {f} to skip settlements already saved: {e}")
+                continue
+            if top is not None and (newest is None or top > newest):
+                newest = top
+        return newest
 
     # ── Checksum verification (Kraken-style live book mirror) ───────────────
 
