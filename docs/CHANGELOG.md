@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- **New: `check_books()` and `crypto-lob-stream check-books`** rebuild the book at every checkpoint and compare it with the checkpoint: best prices, how many of the top levels agree, crossed books. One row per checkpoint, a summary, and an optional CSV. See [Checking a book against checkpoints](ORDER_BOOKS.md#checking-a-book-against-checkpoints).
+- `reconstruct()` can rebuild the book as it was at a given time (`until_ms`), and on Binance up to a given update id (`until_id`). The book says which snapshot it started from (`book.snapshot_ms`).
+
 - **New: `download()`, `load()` and `crypto-lob-stream download`** fetch days of the published dataset ([Goooddy/crypto-lob-stream](https://huggingface.co/datasets/Goooddy/crypto-lob-stream)) into a folder laid out like the recorder's own, so `reconstruct`, `export`, `features` and `manifest` work on it as they are. Every file is checked against the SHA-256 in that day's manifest, and a file already there with the right checksum isn't downloaded again. `load()` returns one table over a range of days as a pyarrow Table. Needs `pip install crypto-lob-stream[hub]`.
 
 ## 0.14.1 (21 December 2026)

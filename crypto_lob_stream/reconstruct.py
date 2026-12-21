@@ -202,6 +202,8 @@ def reconstruct(
     exchange: str,
     asset: str,
     max_depth=...,
+    until_ms: Optional[int] = None,
+    until_id: Optional[int] = None,
 ) -> BookReconstructor:
     """
     Load the most recent snapshot and every depth diff after it from a
@@ -214,6 +216,12 @@ def reconstruct(
     output_dir : the same output_dir you passed to LOBStreamer.
     exchange, asset : which captured stream to reconstruct, e.g.
         "binance", "BTCUSDT".
+    until_ms : rebuild the book as it was at this receive time (ms, the
+        recorder's clock): the last snapshot and updates received at or before
+        it. Default: the end of the data.
+    until_id : on Binance and Binance Futures, also leave out updates with a
+        higher ``last_update_id`` (a REST checkpoint holds exactly the updates
+        up to its id).
     max_depth : number of price levels to retain per side after each
         update. Defaults to the depth this capture was recorded with.
         Pass None explicitly to disable pruning -- not recommended; see
@@ -242,9 +250,16 @@ def reconstruct(
     # Put in order of the latest time each file holds, so the last one holds the most recent
     # snapshot -- the anchor we replay diffs forward from. (By name, a compacted
     # "2026-06-01" sorts after "2026-06-01-180500", which may hold a later snapshot.)
-    snapshot_table = pq.read_table(str(snapshot_files[-1]))
-    snapshot_rows = snapshot_table.to_pylist()
+    snapshot_rows = []
+    for sf in reversed(snapshot_files):
+        snapshot_rows = pq.read_table(str(sf)).to_pylist()
+        if until_ms is not None:
+            snapshot_rows = [r for r in snapshot_rows if r["timestamp_ms"] <= until_ms]
+        if snapshot_rows or until_ms is None:
+            break
     if not snapshot_rows:
+        if until_ms is not None:
+            raise FileNotFoundError(f"No {exchange}/{asset} snapshot at or before {until_ms}.")
         raise ValueError(f"Snapshot file {snapshot_files[-1]} is empty.")
     # A compacted file holds many snapshots one after another: use only the last one.
     last = snapshot_rows[-1]
@@ -257,6 +272,7 @@ def reconstruct(
 
     book = BookReconstructor(max_depth=max_depth, exchange=exchange)
     book.load_snapshot(snapshot_rows)
+    book.snapshot_ms = snapshot_ts      # which snapshot the book was rebuilt from
 
     # Is the snapshot stamped by our clock? Always on Coinbase; on Kraken only if its own time was missing.
     our_clock = exchange == "coinbase" or (exchange == "kraken" and snapshot_anchor_id == snapshot_ts)
@@ -270,6 +286,7 @@ def reconstruct(
     # CHAINED: the snapshot as loaded, to start again from when a later update links to it
     base = copy.deepcopy(book) if exchange in CHAINED else None
     chain, msg, take, broken, unlinked, stepped = None, object(), False, False, False, False
+    done_reading = False
     for f in sorted(depth_dir.glob("*.parquet"), key=_name_order):
         if our_clock:
             pass                # Coinbase (and Kraken without its times): every file is read
@@ -283,7 +300,16 @@ def reconstruct(
             flushed = _flush_time_ms(f)
             if flushed is not None and flushed + 1000 + FILE_SLACK_MS <= earliest:
                 continue        # saved well before the snapshot: nothing in it can come after
+        if done_reading:
+            break               # the last file was saved well after the time asked for
+        if until_ms is not None:
+            flushed = _flush_time_ms(f)
+            done_reading = flushed is not None and flushed - 1000 - FILE_SLACK_MS > until_ms
         rows = pq.read_table(str(f)).to_pylist()
+        if until_ms is not None:
+            rows = [r for r in rows if r["timestamp_ms"] <= until_ms]
+        if until_id is not None and exchange in REST_SNAPSHOT:
+            rows = [r for r in rows if r["last_update_id"] <= until_id]
         if our_clock:
             # The updates carry the exchange's time and the snapshot ours, so the ids can't
             # be compared. Replay in the order received, which is the order of the rows,
