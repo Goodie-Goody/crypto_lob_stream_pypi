@@ -24,9 +24,9 @@
 - Times with other than 3 or 6 decimal places are read on Python 3.10 too.
 - **Rebuilding books (`reconstruct`)**, four fixes:
   - A compacted snapshot file holds many snapshots; only the last one is used now. Before, older snapshots' levels were mixed in and old updates replayed on top.
-  - On exchanges that send only the top N levels (Kraken, Bybit, OKX), the book is cut to N after every update, as those exchanges ask. Cutting once per file let a level that fell out of view and came back in the same file reappear as a "ghost".
-  - Updates received before the snapshot are no longer replayed (except Binance's, whose REST snapshot races the stream: there, up to a minute before still counts, and the ids decide). After a sequence reset (Bybit restarting at 1), old updates with big ids used to be replayed over the new book.
-  - Files saved before the snapshot are skipped instead of read, so rebuilding the latest book of a long recording no longer reads every file since day one.
+  - On exchanges that send only the top N levels (Kraken, Bybit, OKX), the book is cut to N after every update message, as those exchanges ask. Cutting once per file let a level that fell out of view and came back in the same file reappear as a "ghost". (Whole messages: a message can add a new best level before removing another.)
+  - Updates from before the snapshot are no longer replayed. On OKX and Bybit the replay starts at the update that links to the snapshot (its previous id is the snapshot's), so neither a sequence reset (Bybit restarting at 1) nor our clock being set back can mislead it; Kraken goes by its own times; Binance, whose REST snapshot races the stream, keeps updates received up to a minute before it, and the ids decide.
+  - Files saved over a minute before the snapshot are skipped instead of read, so rebuilding the latest book of a long recording no longer reads every file since day one.
 
 ## 0.14.0
 

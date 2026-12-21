@@ -41,9 +41,18 @@ def test_a_level_pushed_out_of_a_fixed_depth_does_not_come_back(tmp_path):
     book = BookReconstructor(max_depth=2, exchange="kraken")
     book.load_snapshot([{"side": "bid", "price": 100.0, "quantity": 1.0},
                         {"side": "bid", "price": 99.0, "quantity": 1.0}])
-    book.apply_diffs([{"side": "bid", "price": 101.0, "quantity": 1.0},     # 99 drops out of the top 2
-                      {"side": "bid", "price": 101.0, "quantity": 0.0}])    # 101 goes: 99 must not reappear
+    book.apply_diffs([{"side": "bid", "price": 101.0, "quantity": 1.0, "last_update_id": 2},  # 99 drops out
+                      {"side": "bid", "price": 101.0, "quantity": 0.0, "last_update_id": 3}])  # 99 must not reappear
     assert book.bids == {100.0: 1.0}
+
+
+def test_a_message_is_applied_whole_before_cutting():
+    """One message adds a new best bid and removes another: nothing still in the top N may be cut."""
+    book = BookReconstructor(max_depth=3, exchange="kraken")
+    book.load_snapshot([{"side": "bid", "price": p, "quantity": 1.0} for p in (100.0, 99.0, 98.0)])
+    book.apply_diffs([{"side": "bid", "price": 101.0, "quantity": 1.0, "last_update_id": 2},
+                      {"side": "bid", "price": 100.0, "quantity": 0.0, "last_update_id": 2}])
+    assert book.bids == {101.0: 1.0, 99.0: 1.0, 98.0: 1.0}
 
 
 def test_binance_is_still_cut_once_per_batch():
@@ -91,3 +100,34 @@ def test_files_saved_long_before_the_snapshot_are_not_read(tmp_path, monkeypatch
     monkeypatch.setattr(rc.pq, "read_table", lambda p, *x, **k: (read.append(str(p)), real(p, *x, **k))[1])
     reconstruct(str(tmp_path), ex, a)
     assert not any("/depth/" in p for p in read)
+
+
+def test_a_file_saved_in_the_snapshots_second_is_read(tmp_path):
+    ex, a = "bybit", "BTCUSDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(T0 + 600_200, 10, [(60000.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001000",            # named 00:10:00, saved at 00:10:00.8
+           [{**_diff(T0 + 600_500, 11, 60000.0, 9.0, ex, a), "first_update_id": 11}], DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 9.0}
+
+
+def test_a_clock_set_back_after_the_snapshot_loses_nothing(tmp_path):
+    ex, a = "okx", "BTC-USDT"
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(T0 + 600_500, 100, [(60000.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    rows = [{**_diff(T0 + 600_350, 101, 60000.0, 0.0, ex, a), "first_update_id": 100},   # clock stepped back
+            {**_diff(T0 + 600_600, 102, 59999.0, 2.0, ex, a), "first_update_id": 101}]
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001500", rows, DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {59999.0: 2.0}
+
+
+def test_an_update_from_before_a_reset_in_the_same_millisecond_is_not_replayed(tmp_path):
+    ex, a = "bybit", "BTCUSDT"
+    snap_ts = T0 + 600_000
+    _write(tmp_path, "snapshots", ex, a, "2026-06-01-001000", _snap(snap_ts, 1, [(60000.0, 1.0)], ex, a),
+           SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01-001500", [
+        {**_diff(snap_ts, 500_001, 60000.0, 99.0, ex, a), "first_update_id": 500_001},   # just before the reset
+        {**_diff(snap_ts + 100, 2, 60000.0, 3.0, ex, a), "first_update_id": 2},
+    ], DEPTH_SCHEMA)
+    assert reconstruct(str(tmp_path), ex, a).bids == {60000.0: 3.0}

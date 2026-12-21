@@ -61,6 +61,13 @@ FIXED_DEPTH = {"kraken", "bybit", "bybit_linear", "okx", "okx_swap"}
 REST_SNAPSHOT = {"binance", "binance_futures"}
 REST_RACE_MS = 60_000
 
+# Socket-snapshot exchanges with sequence ids: the first update after a snapshot links to it
+# (its previous id is the snapshot's), so the replay starts there, whatever the clocks say.
+CHAINED = {"okx", "okx_swap", "bybit", "bybit_linear"}
+# A file saved this long before the snapshot can't hold updates that follow it, even if the
+# recorder's clock was stepped back a little in between.
+FILE_SLACK_MS = 60_000
+
 _FLUSH_NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})(\d{2})")
 
 # Every depth this package has ever subscribed to, where it changed.
@@ -100,9 +107,9 @@ class BookReconstructor:
 
     def __init__(self, max_depth: Optional[int] = None, exchange: Optional[str] = None):
         self.max_depth = max_depth
-        # Purely informational -- used only to make the over-request
-        # warning in top() name the actual exchange. Not required when
-        # using BookReconstructor directly with your own rows.
+        # Names the exchange in top()'s over-request warning, and decides how the book
+        # is cut: on the exchanges in FIXED_DEPTH, after every message (see apply_diffs).
+        # Pass it when using BookReconstructor directly with your own rows.
         self.exchange = exchange
         # cut after every update on exchanges that drop levels past their depth unannounced
         self.cut_each_update = exchange in FIXED_DEPTH
@@ -127,15 +134,22 @@ class BookReconstructor:
             book.pop(price, None)
         else:
             book[price] = quantity
-            if self.cut_each_update and self.max_depth is not None and len(book) > self.max_depth:
-                del book[min(book) if side == "bid" else max(book)]     # the level pushed out
 
     def apply_diffs(self, rows) -> None:
         """Apply a batch of diff rows (already sorted by last_update_id), then
-        prune. On fixed-depth exchanges (FIXED_DEPTH) each row is already cut as
-        it is applied: cutting only at the end would let a level that fell out
-        of the top N and came back in the same batch survive as a ghost."""
+        prune. On fixed-depth exchanges (FIXED_DEPTH) the book is also cut after
+        every message (the rows sharing an update id): cutting only at the end
+        would let a level that fell out of the top N and came back in the same
+        batch survive as a ghost. Not after every row: a message can add a new
+        best level before it removes another, and cutting in between would
+        throw away a level that is still in the top N."""
+        cut = self.cut_each_update and self.max_depth is not None
+        msg = object()
         for r in rows:
+            this = (r.get("first_update_id"), r.get("last_update_id"))
+            if cut and this != msg:
+                self._prune()
+            msg = this
             self.apply_diff(r["side"], float(r["price"]), float(r["quantity"]))
         self._prune()
 
@@ -248,11 +262,13 @@ def reconstruct(
     # Without this, updates from before a sequence reset (Bybit restarting at 1) were replayed
     # on top of the new book.
     earliest = snapshot_ts - (REST_RACE_MS if exchange in REST_SNAPSHOT else 0)
+    offset = _link_offset(exchange)
     last_ts, started, clock_set_back = 0, False, False
+    chained, by_time = [], []           # CHAINED exchanges: both ways, until we know which applies
     for f in sorted(depth_dir.glob("*.parquet")):
         flushed = _flush_time_ms(f)
-        if not our_clock and flushed is not None and flushed < earliest:
-            continue            # saved before the snapshot: nothing in it can come after
+        if not our_clock and flushed is not None and flushed + 1000 + FILE_SLACK_MS <= earliest:
+            continue            # saved well before the snapshot: nothing in it can come after
         rows = pq.read_table(str(f)).to_pylist()
         if our_clock:
             # The updates carry the exchange's time and the snapshot ours, so the ids can't
@@ -268,17 +284,42 @@ def reconstruct(
                 last_ts = ts
                 if started:
                     received.append(r)
-            rows = received
+            if received:
+                book.apply_diffs(received)
         elif exchange == "kraken":
-            # Its ids are times in milliseconds: an update can share the snapshot's, so keep
-            # it (sizes are absolute, applying one twice is harmless). Rows are already in
-            # the order received.
-            rows = [r for r in rows if r["timestamp_ms"] >= earliest and r["last_update_id"] >= snapshot_anchor_id]
+            # Its ids are Kraken's times in milliseconds: no resets, so the ids alone decide
+            # (no clock of ours involved). An update can share the snapshot's millisecond, so
+            # keep it (sizes are absolute, applying one twice is harmless). Rows are already
+            # in the order received.
+            rows = [r for r in rows if r["last_update_id"] >= snapshot_anchor_id]
+            if rows:
+                book.apply_diffs(rows)
+        elif exchange in CHAINED:
+            # Replay from the update that links to the snapshot, in the order received: that
+            # leaves out everything from before it (a sequence reset included, even in the
+            # same millisecond) without trusting our clock. Received order is used rather than
+            # id order once started, as both are the same on one connection.
+            mine = []
+            for r in rows:
+                if not started and r.get("first_update_id") is not None \
+                        and r["first_update_id"] - offset == snapshot_anchor_id:
+                    started = True
+                if started and r["last_update_id"] > snapshot_anchor_id:
+                    mine.append(r)
+            chained.append(mine)
+            by_time.append(sorted((r for r in rows if r["timestamp_ms"] >= earliest
+                                   and r["last_update_id"] > snapshot_anchor_id), key=lambda r: r["last_update_id"]))
         else:
             rows = [r for r in rows if r["timestamp_ms"] >= earliest and r["last_update_id"] > snapshot_anchor_id]
             rows.sort(key=lambda r: r["last_update_id"])
-        if rows:
-            book.apply_diffs(rows)
+            if rows:
+                book.apply_diffs(rows)
+    if exchange in CHAINED and not our_clock:
+        # Nothing linked to the snapshot (the update right after it was lost): fall back to
+        # the updates received after it.
+        for rows in (chained if started else by_time):
+            if rows:
+                book.apply_diffs(rows)
 
     if clock_set_back:
         warnings.warn(
@@ -295,3 +336,9 @@ def _flush_time_ms(path: Path) -> Optional[int]:
     if not m:
         return None
     return int(datetime(*map(int, m.groups()), tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _link_offset(exchange: str) -> int:
+    from .exchanges import _EXCHANGES
+    cls = _EXCHANGES.get(exchange)
+    return getattr(cls, "sequence_link_offset", 1) if cls else 1
