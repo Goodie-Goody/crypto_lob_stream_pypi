@@ -291,7 +291,7 @@ def test_maybe_verify_checksum_noop_for_unsupported_exchange():
 def test_futures_exchange_registered():
     s = LOBStreamer(assets=["BTCUSDT"], exchange="binance_futures", output="local")
     assert s.exchange.name == "binance_futures"
-    assert "fapi.binance.com" in s.exchange.snapshot_url("BTCUSDT")
+    assert urlparse(s.exchange.snapshot_url("BTCUSDT")).hostname == "fapi.binance.com"
 
 
 def test_ingest_funding_record():
@@ -309,6 +309,7 @@ def test_ingest_funding_record():
 # ── Config tests ──────────────────────────────────────────────────────────────
 
 import os
+from urllib.parse import urlparse
 from crypto_lob_stream.config import (
     apply_credentials,
     load_config,

@@ -1,6 +1,7 @@
 import time
 
 import pytest
+from urllib.parse import urlparse
 from crypto_lob_stream.exchanges import (
     BinanceExchange,
     BinanceFuturesExchange,
@@ -52,7 +53,7 @@ def test_binance_ws_url():
     assert "btcusdt@trade" in url
     assert "btcusdt@depth@100ms" in url
     assert "ethusdt@trade" in url
-    assert url.startswith("wss://stream.binance.com")
+    assert urlparse(url).scheme == "wss" and urlparse(url).hostname == "stream.binance.com"
 
 
 def test_binance_no_subscribe_messages():
@@ -101,7 +102,7 @@ def test_binance_parse_malformed():
 
 def test_binance_snapshot_url():
     b = BinanceExchange()
-    assert "api.binance.com" in b.snapshot_url("BTCUSDT")
+    assert urlparse(b.snapshot_url("BTCUSDT")).hostname == "api.binance.com"
     assert "BTCUSDT" in b.snapshot_url("btcusdt")
 
 
@@ -219,7 +220,7 @@ def test_okx_normalize():
 
 
 def test_okx_ws_url():
-    assert OKXExchange().ws_url(["BTC-USDT"]).startswith("wss://ws.okx.com")
+    assert urlparse(OKXExchange().ws_url(["BTC-USDT"])).hostname == "ws.okx.com"
 
 
 def test_okx_subscribe_messages():
@@ -426,7 +427,7 @@ def test_bybit_normalize():
 
 
 def test_bybit_ws_url():
-    assert BybitExchange().ws_url(["BTCUSDT"]).startswith("wss://stream.bybit.com")
+    assert urlparse(BybitExchange().ws_url(["BTCUSDT"])).hostname == "stream.bybit.com"
 
 
 def test_bybit_subscribe_messages():
@@ -549,7 +550,7 @@ def test_binance_futures_in_registry():
 def test_binance_futures_ws_url_uses_futures_host():
     bf = BinanceFuturesExchange()
     url = bf.ws_url(["BTCUSDT"])
-    assert url.startswith("wss://fstream.binance.com")
+    assert urlparse(url).scheme == "wss" and urlparse(url).hostname == "fstream.binance.com"
     assert "btcusdt@trade" in url
     assert "btcusdt@depth@100ms" in url
     # markPrice moved to the auxiliary /market-routed connection (see
