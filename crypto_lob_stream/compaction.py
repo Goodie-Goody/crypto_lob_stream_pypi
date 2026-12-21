@@ -134,10 +134,10 @@ def compact(
         # added twice (a check run first, then a run with delete_source=True; or a
         # run stopped part way through deleting).
         merged = _sources(out_path) if out_path.exists() else set()
-        new = [f for f in bucket_files if f.name not in merged]
+        new = [f for f in bucket_files if _identity(f) not in merged]
         if new:
             summary[key] = _merge(([out_path] if out_path.exists() else []) + new, out_path,
-                                  merged | {f.name for f in new})
+                                  merged | {_identity(f) for f in new})
         if delete_source:
             for f in bucket_files:
                 f.unlink()
@@ -146,6 +146,14 @@ def compact(
 
 
 _SOURCES_KEY = b"crypto_lob_stream.sources"
+
+
+def _identity(path: Path) -> str:
+    """A source file as recorded in the output: its name, size and modification time, so a
+    file rewritten under the same name, or another folder's file of the same name, counts
+    as new."""
+    st = path.stat()
+    return f"{path.name}|{st.st_size}|{st.st_mtime_ns}"
 
 
 def _sources(path: Path) -> set:

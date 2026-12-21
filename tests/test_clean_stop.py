@@ -143,3 +143,15 @@ def test_a_clock_step_back_does_not_stop_flushing(tmp_path, monkeypatch):
     s._trade_buffer["binance:BTCUSDT"] = [dict(TRADE)]
     s._flush()
     assert list((tmp_path / "trades" / "binance" / "BTCUSDT").glob("*.parquet"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is not a catchable signal on Windows")
+def test_the_sigterm_handler_is_removed_when_run_returns(tmp_path):
+    script = SCRIPT + "import signal\nprint('after', signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, flush=True)\n"
+    p = subprocess.Popen([sys.executable, "-c", script, str(tmp_path)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "running"
+    time.sleep(2)
+    p.send_signal(signal.SIGTERM)
+    out, err = p.communicate(timeout=30)
+    assert "after True" in out, err
