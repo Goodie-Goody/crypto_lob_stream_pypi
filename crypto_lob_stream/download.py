@@ -23,6 +23,7 @@ import hashlib
 import io
 import os
 import shutil
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Union
@@ -88,6 +89,7 @@ def download(
     dest: Union[str, Path, None] = None,
     repo: str = REPO,
     revision: str = "main",
+    overwrite: bool = False,
 ) -> Path:
     """Download the days ``start`` to ``end`` (UTC, both included) of one series.
 
@@ -98,9 +100,17 @@ def download(
     ``BTC-USD`` on Coinbase.
 
     Days that weren't published, and tables a day doesn't have, are skipped and listed
-    in a warning. A file whose checksum doesn't match its manifest raises ValueError,
-    and nothing is left at its place.
+    in a warning. A downloaded file whose checksum doesn't match its manifest raises
+    ValueError, and nothing is left at its place. A file already at the place with a
+    different checksum (your own recording, compacted there, or an older revision) is
+    never replaced unless ``overwrite=True``: FileExistsError names it.
     """
+    root, _ = _download(exchange, asset, start, end, tables, dest, repo, revision, overwrite)
+    return root
+
+
+def _download(exchange, asset, start, end, tables, dest, repo, revision, overwrite):
+    """download(), also returning the files checked against the manifest in this call."""
     import warnings
 
     tables = list(tables)
@@ -108,21 +118,23 @@ def download(
     if bad:
         raise ValueError(f"unknown table(s) {bad}; choose from {list(TABLES)}")
     root = Path(dest) if dest is not None else DEFAULT_DIR
-    staging = root / ".download"
-    missing_days, missing_files = [], []
+    root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".download-", dir=root))   # this call's own
+    missing_days, missing_files, checked = [], [], []
     try:
         _download_days(exchange, asset, _days(start, end), tables, root, staging, repo, revision,
-                       missing_days, missing_files)
+                       missing_days, missing_files, checked, overwrite)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     if missing_days:
-        warnings.warn(f"not published: {', '.join(missing_days)}", UserWarning, stacklevel=2)
+        warnings.warn(f"not published: {', '.join(missing_days)}", UserWarning, stacklevel=3)
     if missing_files:
-        warnings.warn(f"not in the dataset: {', '.join(missing_files)}", UserWarning, stacklevel=2)
-    return root
+        warnings.warn(f"not in the dataset: {', '.join(missing_files)}", UserWarning, stacklevel=3)
+    return root, checked
 
 
-def _download_days(exchange, asset, days, tables, root, staging, repo, revision, missing_days, missing_files):
+def _download_days(exchange, asset, days, tables, root, staging, repo, revision, missing_days, missing_files,
+                   checked, overwrite):
     for day in days:
         sums = _manifest(repo, day, revision, staging)
         if sums is None:
@@ -135,8 +147,14 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                 missing_files.append(rel)
                 continue
             out = root / rel
-            if out.exists() and _sha(out) == want:
-                continue
+            if out.exists():
+                if _sha(out) == want:
+                    checked.append(out)
+                    continue
+                if not overwrite:
+                    raise FileExistsError(f"{out} is already there and differs from the published file "
+                                          f"(your own recording, or an older revision?). Move it away, "
+                                          f"or pass overwrite=True to replace it.")
             got_path = _fetch(repo, f"{PREFIX}/{rel}", revision, staging)
             got = _sha(got_path)
             if got != want:
@@ -144,6 +162,7 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                 raise ValueError(f"{rel}: checksum {got} does not match the manifest's {want}")
             out.parent.mkdir(parents=True, exist_ok=True)
             os.replace(got_path, out)
+            checked.append(out)
 
 
 def load(
@@ -158,12 +177,16 @@ def load(
 ) -> pa.Table:
     """One table of one series over ``start`` to ``end``, as a pyarrow Table (downloaded
     first if needed). ``.to_pandas()`` or ``polars.from_arrow()`` turn it into a frame.
-    Days written by older recorders may lack newer columns; those are filled with nulls."""
-    root = download(exchange, asset, start, end, tables=(table,), dest=dest, repo=repo, revision=revision)
-    files = [root / table / exchange / asset / f"{d.isoformat()}.parquet" for d in _days(start, end)]
-    files = [f for f in files if f.exists()]
+    Days written by older recorders may lack newer columns; those are filled with nulls.
+
+    Only published files, checked against the manifest, are read: a day that wasn't
+    published is left out (with a warning) even if a file of yours is at its place. To
+    read your own recordings, read their files directly."""
+    if table not in TABLES:
+        raise ValueError(f"unknown table {table!r}; choose from {list(TABLES)}")
+    _, files = _download(exchange, asset, start, end, (table,), dest, repo, revision, False)
     if not files:
-        raise FileNotFoundError(f"no {table} for {exchange} {asset} from {start} to {end or start}")
+        raise FileNotFoundError(f"no published {table} for {exchange} {asset} from {start} to {end or start}")
     parts = [pq.read_table(f) for f in files]
     return pa.concat_tables(parts, promote_options="default")
 

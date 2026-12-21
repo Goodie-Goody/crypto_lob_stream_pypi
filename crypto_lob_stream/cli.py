@@ -167,6 +167,8 @@ def main():
     dl_parser.add_argument("--end", help="last day (default: the first)")
     dl_parser.add_argument("--tables", default="depth,snapshots,trades",
                            help="comma-separated (default: depth,snapshots,trades)")
+    dl_parser.add_argument("--overwrite", action="store_true",
+                           help="replace a file already there that differs from the published one")
     dl_parser.add_argument("--out", default=None,
                            help="folder (default: ~/.cache/crypto-lob-stream, or $CRYPTO_LOB_STREAM_DATA)")
 
@@ -238,7 +240,8 @@ def main():
     if args.command == "download":
         from .download import download
         root = download(args.exchange, args.asset, args.start, args.end,
-                        tables=[t.strip() for t in args.tables.split(",") if t.strip()], dest=args.out)
+                        tables=[t.strip() for t in args.tables.split(",") if t.strip()], dest=args.out,
+                        overwrite=args.overwrite)
         print(f"Saved under {root}")
         return
 

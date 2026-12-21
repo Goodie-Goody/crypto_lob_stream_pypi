@@ -102,3 +102,44 @@ def test_the_command_line_downloads(tmp_path, repo, monkeypatch):
                                       "--start", "2026-12-01", "--tables", "trades", "--out", str(tmp_path / "d")])
     cli.main()
     assert (tmp_path / "d" / "trades" / "kraken" / "BTC" / "USD" / "2026-12-01.parquet").exists()
+
+
+# ── CodeRabbit on #63 ───────────────────────────────────────────────────────
+
+def test_two_downloads_into_one_folder_do_not_delete_each_others_files(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    repo("2026-12-01", "trades", [{"timestamp_ms": 2}], asset="ETHUSDT")
+    real, inner = dl._fetch, []
+
+    def fetch(repo_id, path, revision, staging):
+        got = real(repo_id, path, revision, staging)
+        if "BTCUSDT" in path and not inner:              # another download finishes meanwhile
+            inner.append(dl.download("binance", "ETHUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d"))
+        return got
+    monkeypatch.setattr(dl, "_fetch", fetch)
+    dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    for a in ("BTCUSDT", "ETHUSDT"):
+        assert (tmp_path / "d" / "trades" / "binance" / a / "2026-12-01.parquet").exists()
+    assert not list((tmp_path / "d").glob(".download*"))
+
+
+def test_a_different_file_already_there_is_never_replaced_silently(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    mine = tmp_path / "d" / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet"
+    mine.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([{"timestamp_ms": 42}]), mine)            # my own recording
+    with pytest.raises(FileExistsError, match="overwrite"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert pq.read_table(mine).column("timestamp_ms").to_pylist() == [42]
+    dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d", overwrite=True)
+    assert pq.read_table(mine).column("timestamp_ms").to_pylist() == [1]
+
+
+def test_load_reads_only_files_checked_against_the_manifest(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    other = tmp_path / "d" / "trades" / "binance" / "BTCUSDT" / "2026-12-02.parquet"     # not published
+    other.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([{"timestamp_ms": 2}]), other)
+    with pytest.warns(UserWarning, match="2026-12-02"):
+        t = dl.load("trades", "binance", "BTCUSDT", "2026-12-01", "2026-12-02", dest=tmp_path / "d")
+    assert t.column("timestamp_ms").to_pylist() == [1]
