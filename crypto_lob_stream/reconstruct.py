@@ -63,7 +63,7 @@ REST_SNAPSHOT = {"binance", "binance_futures"}
 REST_RACE_MS = 60_000
 
 # Socket-snapshot exchanges with sequence ids: the first update after a snapshot links to it
-# (its previous id is the snapshot's), so the replay starts there, whatever the clocks say.
+# (its previous id is the snapshot's), so the replay starts there and follows the chain.
 CHAINED = {"okx", "okx_swap", "bybit", "bybit_linear"}
 # A file saved this long before the snapshot can't hold updates that follow it, even if the
 # recorder's clock was stepped back a little in between.
@@ -232,16 +232,16 @@ def reconstruct(
     snapshot_dir = base / "snapshots" / exchange / asset
     depth_dir = base / "depth" / exchange / asset
 
-    snapshot_files = sorted(snapshot_dir.glob("*.parquet"))
+    snapshot_files = sorted(snapshot_dir.glob("*.parquet"), key=_newest_last)
     if not snapshot_files:
         raise FileNotFoundError(
             f"No snapshot files found in {snapshot_dir}. "
             f"Reconstruction needs at least one snapshot as a starting anchor."
         )
 
-    # Snapshot filenames sort chronologically (YYYY-MM-DD-HHmmss), so the
-    # last one is the most recent snapshot -- the anchor we replay diffs
-    # forward from.
+    # Put in order of the latest time each file holds, so the last one holds the most recent
+    # snapshot -- the anchor we replay diffs forward from. (By name, a compacted
+    # "2026-06-01" sorts after "2026-06-01-180500", which may hold a later snapshot.)
     snapshot_table = pq.read_table(str(snapshot_files[-1]))
     snapshot_rows = snapshot_table.to_pylist()
     if not snapshot_rows:
@@ -267,11 +267,10 @@ def reconstruct(
     earliest = snapshot_ts - (REST_RACE_MS if exchange in REST_SNAPSHOT else 0)
     offset = _link_offset(exchange)
     last_ts, started, clock_set_back = 0, False, False
-    # CHAINED exchanges are replayed two ways at once, a file at a time, until it is clear which
-    # applies: from the update that links to the snapshot (book), or by time (alt, used only
-    # if nothing linked)
-    alt = copy.deepcopy(book) if exchange in CHAINED and not our_clock else None
-    for f in sorted(depth_dir.glob("*.parquet")):
+    # CHAINED: the snapshot as loaded, to start again from when a later update links to it
+    base = copy.deepcopy(book) if exchange in CHAINED else None
+    chain, msg, take, broken, unlinked, stepped = None, object(), False, False, False, False
+    for f in sorted(depth_dir.glob("*.parquet"), key=_name_order):
         if our_clock:
             pass                # Coinbase (and Kraken without its times): every file is read
         elif exchange == "kraken" or exchange in REST_SNAPSHOT:
@@ -310,26 +309,38 @@ def reconstruct(
             if rows:
                 book.apply_diffs(rows)
         elif exchange in CHAINED:
-            # Replay from the update that links to the snapshot, in the order received: that
-            # leaves out everything from before it (a sequence reset included, even in the
-            # same millisecond) without trusting our clock. Received order is used rather than
-            # id order once started, as both are the same on one connection.
-            # The linking update must also be from around the snapshot's time (a minute's slack
-            # for our clock): an id can come round again after a reset, and a compacted file
-            # holds weeks of them.
+            # Follow the chain: start at the update that links to the snapshot (its previous id
+            # is the snapshot's), then take each message that links to the one before, in the
+            # order received. Anything that doesn't link is left out: updates from before a
+            # sequence reset, or a second connection's copies of updates already applied.
+            # If another update links to the snapshot later (an earlier reset or connection
+            # sent the same id first), start again from the snapshot there: the last one is
+            # the right one. The linking update must be from around the snapshot's time (a
+            # minute's slack for our clock), as an id comes round again after each reset.
             mine = []
             for r in rows:
-                if not started and r.get("first_update_id") is not None \
-                        and r["first_update_id"] - offset == snapshot_anchor_id \
-                        and r["timestamp_ms"] >= snapshot_ts - FILE_SLACK_MS:
-                    started, alt = True, None
-                if started and r["last_update_id"] > snapshot_anchor_id:
+                ts, first = r["timestamp_ms"], r.get("first_update_id")
+                stepped = stepped or (last_ts - ts > 1000)
+                last_ts = max(last_ts, ts)
+                this = (first, r["last_update_id"], ts)
+                if this != msg:
+                    msg = this
+                    linked = first is not None and chain is not None and first - offset == chain
+                    if not linked and first is not None and first - offset == snapshot_anchor_id \
+                            and ts >= snapshot_ts - FILE_SLACK_MS:
+                        book, mine, broken = copy.deepcopy(base), [], False      # (again) from the snapshot
+                        linked = True
+                    take = linked
+                    if take:
+                        chain = r["last_update_id"]
+                    elif chain is not None and r["last_update_id"] > chain:
+                        broken = True            # a newer update that doesn't follow on: one was lost
+                    elif chain is None and ts >= snapshot_ts and r["last_update_id"] > snapshot_anchor_id:
+                        unlinked = True
+                if take:
                     mine.append(r)
             if mine:
                 book.apply_diffs(mine)
-            if alt is not None:
-                alt.apply_diffs(sorted((r for r in rows if r["timestamp_ms"] >= earliest
-                                        and r["last_update_id"] > snapshot_anchor_id), key=lambda r: r["last_update_id"]))
         elif exchange in REST_SNAPSHOT:
             # Binance never restarts its counter, so the ids alone decide: an update newer than
             # the snapshot follows it, however our clock moved meanwhile.
@@ -342,10 +353,17 @@ def reconstruct(
             rows.sort(key=lambda r: r["last_update_id"])
             if rows:
                 book.apply_diffs(rows)
-    if alt is not None:
-        # Nothing linked to the snapshot (the update right after it was lost): fall back to
-        # the updates received after it.
-        book = alt
+    if exchange in CHAINED and chain is None and unlinked:
+        warnings.warn(
+            f"No {exchange}/{asset} update links to the last snapshot (the one right after it was lost, or "
+            f"the recorder's clock was set back more than a minute), so the book is the snapshot alone.",
+            UserWarning, stacklevel=2)
+    elif exchange in CHAINED and broken:
+        warnings.warn(
+            f"Some {exchange}/{asset} updates after the last snapshot don't follow on from the ones before "
+            f"(a message was lost, or they are from before a sequence reset) and were left out. "
+            f"The book may be missing changes{' (the recorder clock was also set back)' if stepped else ''}.",
+            UserWarning, stacklevel=2)
 
     if clock_set_back:
         warnings.warn(
@@ -353,6 +371,34 @@ def reconstruct(
             f"sends no sequence ids, so it isn't certain which updates came after the snapshot. "
             f"Some price levels may be wrong.", UserWarning, stacklevel=2)
     return book
+
+
+_NAME_TIME = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:-(\d{2})(\d{2})?(\d{2})?)?)?)?(?!\d)")
+_DUP = re.compile(r"_dup(\d+)$")
+
+
+def _name_order(path: Path) -> tuple:
+    """Sort key: the time a file's name starts at ("2026-06-01" before "2026-06-01-180500",
+    which plain name order reverses), then its _dupN number as a number, then its name."""
+    m = _NAME_TIME.match(path.stem)
+    parts = tuple(int(x or 0) for x in m.groups()) if m else ()
+    dup = _DUP.search(path.stem)
+    return (parts, int(dup.group(1)) if dup else 0, path.name)
+
+
+def _newest_last(path: Path) -> tuple:
+    """Sort key for snapshot files: the latest receive time a file holds (from its stored
+    statistics), then its name order."""
+    top = None
+    try:
+        meta = pq.ParquetFile(str(path)).metadata
+        col = meta.schema.to_arrow_schema().get_field_index("timestamp_ms")
+        stats = [meta.row_group(g).column(col).statistics for g in range(meta.num_row_groups)] if col >= 0 else []
+        if stats and all(st is not None and st.has_min_max for st in stats):
+            top = max(st.max for st in stats)
+    except Exception:  # noqa: BLE001 - an unreadable file sorts by name; reading it later raises
+        top = None
+    return (top is not None, top or 0, _name_order(path))
 
 
 def _flush_time_ms(path: Path) -> Optional[int]:
