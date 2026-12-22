@@ -229,18 +229,41 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
 
 def _place_new(src: Path, out: Path, want: str) -> None:
     """Put a checked file at ``out`` without replacing anything that appeared there since
-    it was looked at (a hard link fails if the name exists; it is atomic)."""
-    try:
-        os.link(src, out)
-    except FileExistsError:
+    it was looked at. A hard link does that in one step (it fails if the name exists).
+    Where there are none (some network drives), the file is copied next to ``out`` under
+    a hidden name first and only then given its name, so a reader never sees half of it."""
+    def appeared():
         if _sha(out) != want:
             raise FileExistsError(f"{out} appeared while downloading and differs from the published file. "
                                   f"Move it away, or pass overwrite=True to replace it.") from None
-    except OSError:                         # no hard links here (some network drives): create, never replace
-        with open(src, "rb") as fin, open(out, "xb") as fout:
-            shutil.copyfileobj(fin, fout)
+    try:
+        try:
+            os.link(src, out)
+        except FileExistsError:
+            appeared()
+        except OSError:
+            _place_by_copy(src, out, appeared)
     finally:
         src.unlink(missing_ok=True)
+
+
+def _place_by_copy(src: Path, out: Path, appeared) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".part", dir=out.parent)
+    tmp = Path(tmp)
+    try:
+        with open(src, "rb") as fin, os.fdopen(fd, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+        if os.name == "nt":
+            try:
+                os.rename(tmp, out)         # on Windows, never replaces an existing file
+            except FileExistsError:
+                appeared()
+        elif out.exists():
+            appeared()
+        else:
+            os.replace(tmp, out)            # (the only gap: a file made in the moment between the check and here)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def load(

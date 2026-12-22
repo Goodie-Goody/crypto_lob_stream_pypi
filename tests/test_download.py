@@ -273,3 +273,32 @@ def test_the_real_fetch_asks_hugging_face_for_the_right_file(tmp_path, monkeypat
     assert got == tmp_path / "v2" / "x.csv"
     assert seen == {"repo_id": "Goooddy/crypto-lob-stream", "filename": "v2/x.csv", "repo_type": "dataset",
                     "revision": "abc123"}
+
+
+def _no_hard_links(monkeypatch):
+    def refuse(*a, **k):
+        raise OSError("hard links not supported")
+    monkeypatch.setattr(dl.os, "link", refuse)
+
+
+def test_without_hard_links_the_file_still_arrives_whole(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    _no_hard_links(monkeypatch)
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    day = root / "trades" / "binance" / "BTCUSDT"
+    assert pq.read_table(day / "2026-12-01.parquet").num_rows == 1
+    assert [p.name for p in day.iterdir()] == ["2026-12-01.parquet"]      # no hidden copy left
+
+
+def test_a_copy_that_fails_leaves_nothing_at_the_place(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    _no_hard_links(monkeypatch)
+
+    def broken(fin, fout, *a, **k):
+        fout.write(fin.read(10))
+        raise OSError("disk full")
+    monkeypatch.setattr(dl.shutil, "copyfileobj", broken)
+    with pytest.raises(OSError, match="disk full"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    day = tmp_path / "d" / "trades" / "binance" / "BTCUSDT"
+    assert list(day.iterdir()) == []                                        # no half file, no hidden copy
