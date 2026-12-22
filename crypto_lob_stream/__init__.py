@@ -5,6 +5,7 @@ from .compaction import compact, compact_tree
 from .audit import audit_coverage, audit_file, CoverageResult, summarize
 from .manifest import build_manifest, summarize_by_day, write_manifest
 from .download import clear_cache, download, load
+from .check_books import check_books
 
 __all__ = [
     "LOBStreamer",
@@ -25,6 +26,7 @@ __all__ = [
     "download",
     "load",
     "clear_cache",
+    "check_books",
 ]
 
 from importlib.metadata import version as _pkg_version, PackageNotFoundError as _PkgNotFoundError

@@ -119,6 +119,48 @@ def run_manifest(root: str, out: str = None):
 
 # ── Main entry point ──────────────────────────────────────────────────────────
 
+def _positive(text):
+    import argparse
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
+def _ms(text, end=False):
+    """A day (YYYY-MM-DD, its start; with end=True, its last millisecond) or a time in ms."""
+    if text is None:
+        return None
+    if text.isdigit():
+        return int(text)
+    from datetime import date as _date, datetime as _dt, timezone as _tz
+    d = _date.fromisoformat(text)
+    start = int(_dt(d.year, d.month, d.day, tzinfo=_tz.utc).timestamp() * 1000)
+    return start + 86_400_000 - 1 if end else start
+
+
+def run_check_books(args):
+    import csv
+
+    from .check_books import FIELDS, check_books, summarize
+    rows = check_books(args.src, args.exchange, args.asset, _ms(args.start), _ms(args.end, end=True), args.levels)
+    if args.out:
+        with open(args.out, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=FIELDS)
+            w.writeheader()
+            w.writerows(rows)
+    s = summarize(rows)
+    print(f"{args.exchange} {args.asset}: {s['checkpoints']} checkpoints, {s['match']} match, "
+          f"{s['differs']} differ, {s['no_book']} without a book to compare")
+    print(f"  best prices agree in {s['best_prices_agree']}, crossed books {s['crossed']}, "
+          f"mean share of top-{args.levels} levels matching {s['mean_share_matching']}")
+    for r in rows:
+        if r["status"] != "match":
+            print(f"  {r['checkpoint_ms']}: {r['status']}"
+                  + (f", {r['levels_matching']}/{r['levels_compared']} levels" if r["status"] == "differs" else "")
+                  + (f" ({r['detail']})" if r["detail"] else ""))
+
+
 def main():
     _check_path_warning()
     parser = argparse.ArgumentParser(
@@ -171,6 +213,19 @@ def main():
                            help="replace a file already there that differs from the published one")
     dl_parser.add_argument("--out", default=None,
                            help="folder (default: ~/.cache/crypto-lob-stream, or $CRYPTO_LOB_STREAM_DATA)")
+
+    # -- check-books subcommand
+    cb_parser = subparsers.add_parser(
+        "check-books",
+        help="Rebuild the book at each checkpoint and compare it with the checkpoint.",
+    )
+    cb_parser.add_argument("--src", required=True, help="capture folder (holds snapshots/, depth/, checkpoints/)")
+    cb_parser.add_argument("--exchange", required=True)
+    cb_parser.add_argument("--asset", required=True, help="as in the folder names: BTCUSDT, BTC/USD, BTC-USD ...")
+    cb_parser.add_argument("--start", help="first day YYYY-MM-DD, or a time in ms (UTC)")
+    cb_parser.add_argument("--end", help="last day YYYY-MM-DD (included), or a time in ms (UTC)")
+    cb_parser.add_argument("--levels", type=_positive, default=10, help="levels per side to compare (default 10)")
+    cb_parser.add_argument("--out", help="also write every checkpoint's result to this CSV file")
 
     # -- export subcommand
     export_parser = subparsers.add_parser(
@@ -235,6 +290,10 @@ def main():
 
     if args.command == "manifest":
         run_manifest(args.dir, args.out)
+        return
+
+    if args.command == "check-books":
+        run_check_books(args)
         return
 
     if args.command == "download":

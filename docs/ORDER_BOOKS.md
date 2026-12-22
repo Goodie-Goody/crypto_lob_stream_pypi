@@ -50,6 +50,24 @@ If you're not using Python, or want full control over the replay:
 
 For exchanges with true sequence ids, the update ids give exact ordering and gap detection. Coinbase and Kraken rows are ordered by arrival, and Kraken's checksum table (if run with `verify_checksums=True`) is the integrity signal to check instead.
 
+## Checking a book against checkpoints
+
+With `checkpoint_interval` set, every checkpoint is an independent copy of the book. `check-books` rebuilds the book at each one (from the last snapshot before it) and compares the two:
+
+```bash
+crypto-lob-stream check-books --src ./lob_data --exchange binance --asset BTCUSDT \
+    --start 2026-12-01 --end 2026-12-01 --out check.csv
+```
+
+```python
+from crypto_lob_stream import check_books
+rows = check_books("./lob_data", "kraken", "BTC/USD", levels=10)
+```
+
+For each checkpoint: whether the best bid and ask agree, how many of the top levels agree in price and size, and whether the rebuilt book is crossed. On Binance the two share one counter, so the book is rebuilt to exactly the checkpoint's id, whatever the recorder's clock did; they should agree, apart from the one update message that spans that id, and a level that was outside the recorded depth (and so pruned) before moving into the top. Elsewhere the checkpoint comes over another connection and can be a moment ahead or behind, so a few levels near the top may differ in a busy second. A book that is really wrong differs at the best prices, or in most levels, checkpoint after checkpoint.
+
+`reconstruct(..., until_ms=...)` rebuilds the book as it was at any receive time, which is what `check-books` uses. Each checkpoint is rebuilt from scratch, so on a busy book check a day or two at a time.
+
 ## Starting from a checkpoint
 
 With `checkpoint_interval` set, the `checkpoints` table holds each full book once per interval. What you can use it for depends on the exchange.

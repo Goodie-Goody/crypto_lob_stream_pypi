@@ -125,6 +125,8 @@ One row per minute, with the same columns on every exchange and for any coin, an
 
 ## LOB reconstruction
 
+With `checkpoint_interval` set, `crypto-lob-stream check-books` rebuilds the book at every checkpoint and compares the two, so you can see where a recording can be trusted.
+
 ```python
 from crypto_lob_stream import reconstruct
 
