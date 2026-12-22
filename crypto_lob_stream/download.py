@@ -253,17 +253,42 @@ def _place_by_copy(src: Path, out: Path, appeared) -> None:
     try:
         with open(src, "rb") as fin, os.fdopen(fd, "wb") as fout:
             shutil.copyfileobj(fin, fout)
-        if os.name == "nt":
-            try:
-                os.rename(tmp, out)         # on Windows, never replaces an existing file
-            except FileExistsError:
-                appeared()
-        elif out.exists():
+        try:
+            _rename_no_replace(tmp, out)
+        except FileExistsError:
             appeared()
-        else:
-            os.replace(tmp, out)            # (the only gap: a file made in the moment between the check and here)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _rename_no_replace(tmp: Path, out: Path) -> None:
+    """Rename in one step, failing (FileExistsError) if ``out`` exists. Windows' rename
+    does that; Linux and macOS have their own calls. Where none works (some network or
+    USB drives), refuse rather than risk replacing a file made in the meantime."""
+    if os.name == "nt":
+        os.rename(tmp, out)
+        return
+    import ctypes
+    import errno
+    import sys
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        at_fdcwd, rename_noreplace = -100, 1
+        ok = libc.renameat2(at_fdcwd, os.fsencode(tmp), at_fdcwd, os.fsencode(out), rename_noreplace)
+        err = ctypes.get_errno()
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rename_excl = 0x4
+        ok = libc.renamex_np(os.fsencode(tmp), os.fsencode(out), rename_excl)
+        err = ctypes.get_errno()
+    else:
+        ok, err = -1, errno.ENOSYS
+    if ok == 0:
+        return
+    if err == errno.EEXIST:
+        raise FileExistsError(errno.EEXIST, "exists", str(out))
+    raise OSError(err, f"this drive can't place {out.name} without risking replacing another file "
+                       f"(no hard links, no safe rename). Download to another folder, or pass "
+                       f"overwrite=True if replacing is fine.")
 
 
 def load(

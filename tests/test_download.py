@@ -2,6 +2,7 @@
 import hashlib
 import importlib
 import shutil
+import sys
 import warnings
 from pathlib import Path
 
@@ -302,3 +303,34 @@ def test_a_copy_that_fails_leaves_nothing_at_the_place(tmp_path, repo, monkeypat
         dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
     day = tmp_path / "d" / "trades" / "binance" / "BTCUSDT"
     assert list(day.iterdir()) == []                                        # no half file, no hidden copy
+
+
+@pytest.mark.skipif(not sys.platform.startswith(("linux", "darwin")), reason="Linux and macOS rename calls")
+def test_without_hard_links_a_file_made_meanwhile_is_not_replaced(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    _no_hard_links(monkeypatch)
+    mine = tmp_path / "d" / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet"
+    real = dl.shutil.copyfileobj
+
+    def copy_then_someone_writes(fin, fout, *a, **k):
+        real(fin, fout, *a, **k)
+        pq.write_table(pa.Table.from_pylist([{"timestamp_ms": 42}]), mine)    # between the copy and the rename
+    monkeypatch.setattr(dl.shutil, "copyfileobj", copy_then_someone_writes)
+    real_exists = Path.exists
+    # as if the file were made in the instant after any check: only the rename itself can see it
+    monkeypatch.setattr(Path, "exists", lambda p: False if p == mine else real_exists(p))
+    with pytest.raises(FileExistsError, match="appeared"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert pq.read_table(mine).column("timestamp_ms").to_pylist() == [42]
+    assert [p.name for p in mine.parent.iterdir()] == [mine.name]
+
+
+def test_with_no_safe_way_to_place_a_file_nothing_is_published(tmp_path, repo, monkeypatch):
+    import ctypes
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    _no_hard_links(monkeypatch)
+    monkeypatch.setattr(dl.os, "name", "posix")
+    monkeypatch.setattr(ctypes, "CDLL", lambda *a, **k: object())         # no renameat2 / renamex_np
+    with pytest.raises(OSError, match="overwrite=True"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert list((tmp_path / "d" / "trades" / "binance" / "BTCUSDT").iterdir()) == []
