@@ -196,7 +196,7 @@ def main():
     )
     dl_parser.add_argument("--exchange", required=True, help="e.g. binance, okx_swap, kraken")
     dl_parser.add_argument("--asset", required=True,
-                           help="as the recorder writes it: BTCUSDT, BTC-USDT-SWAP (okx_swap), BTC/USD (kraken), BTC-USD (coinbase)")
+                           help="e.g. BTCUSDT; written the exchange's way for you (BTC-USDT on OKX, BTC/USD on Kraken)")
     dl_parser.add_argument("--start", required=True, help="first day, YYYY-MM-DD (UTC)")
     dl_parser.add_argument("--end", help="last day (default: the first)")
     dl_parser.add_argument("--tables", default="depth,snapshots,trades",
@@ -289,11 +289,16 @@ def main():
         return
 
     if args.command == "download":
-        from .download import download
-        root = download(args.exchange, args.asset, args.start, args.end,
-                        tables=[t.strip() for t in args.tables.split(",") if t.strip()], dest=args.out,
-                        overwrite=args.overwrite)
-        print(f"Saved under {root}")
+        from .download import _download
+        try:
+            root, files = _download(args.exchange, args.asset, args.start, args.end,
+                                    [t.strip() for t in args.tables.split(",") if t.strip()], args.out,
+                                    "Goooddy/crypto-lob-stream", "main", args.overwrite)
+        except (ValueError, FileExistsError) as e:
+            raise SystemExit(f"download: {e}") from None
+        if not files:
+            raise SystemExit(f"download: nothing published for {args.exchange} {args.asset} on those days")
+        print(f"{len(files)} files checked and saved under {root}")
         return
 
     if args.command == "export":

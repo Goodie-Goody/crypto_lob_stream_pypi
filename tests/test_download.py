@@ -3,6 +3,7 @@ import hashlib
 import importlib
 import shutil
 import warnings
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -161,3 +162,114 @@ def test_a_file_that_appears_during_the_download_is_not_replaced(tmp_path, repo,
         dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
     assert pq.read_table(mine).column("timestamp_ms").to_pylist() == [42]
     assert not list((tmp_path / "d").glob(".download*"))
+
+
+# ── Gemini on #63 ───────────────────────────────────────────────────────────
+
+def test_clear_cache_never_empties_a_folder_it_did_not_fill(tmp_path, repo):
+    mine = tmp_path / "work"
+    (mine / "notes").mkdir(parents=True)
+    (mine / "paper.tex").write_text("keep me")
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=mine)
+    gone = dl.clear_cache(mine)
+    assert [p.name for p in gone] == ["trades"]
+    assert (mine / "paper.tex").read_text() == "keep me" and (mine / "notes").is_dir()
+    with pytest.raises(ValueError, match="empty"):
+        dl.clear_cache("")
+
+
+def test_an_empty_environment_setting_means_the_default_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_LOB_STREAM_DATA", "")
+    assert dl.default_dir().name == "crypto-lob-stream"
+    monkeypatch.setenv("CRYPTO_LOB_STREAM_DATA", "~/lob_cache")
+    assert dl.default_dir() == Path.home() / "lob_cache"           # read at the call, ~ expanded
+
+
+@pytest.mark.parametrize("asset", ["../../../outside", "/tmp/outside", "BTC/../../x", "..", ""])
+def test_asset_names_cannot_reach_outside_the_folder(tmp_path, repo, asset):
+    with pytest.raises(ValueError):
+        dl.download("kraken", asset, "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    with pytest.raises(ValueError):
+        dl.load("trades", "kraken", asset, "2026-12-01", dest=tmp_path / "d")
+
+
+def test_an_unknown_exchange_is_refused(tmp_path, repo):
+    with pytest.raises(ValueError, match="unknown exchange"):
+        dl.download("binace", "BTCUSDT", "2026-12-01", dest=tmp_path / "d")
+
+
+def test_assets_may_be_written_either_way(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}], ex="okx", asset="BTC-USDT")
+    t = dl.load("trades", "okx", "BTCUSDT", "2026-12-01", dest=tmp_path / "d")
+    assert t.num_rows == 1
+
+
+def test_connections_are_fetched_for_the_whole_exchange(tmp_path, repo):
+    repo("2026-12-01", "connections", [{"timestamp_ms": 1}], asset="ALL")
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["connections"], dest=tmp_path / "d")
+    assert (root / "connections" / "binance" / "ALL" / "2026-12-01.parquet").exists()
+
+
+def test_datetimes_count_as_their_day(tmp_path, repo):
+    from datetime import datetime
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    repo("2026-12-02", "trades", [{"timestamp_ms": 2}])
+    t = dl.load("trades", "binance", "BTCUSDT", datetime(2026, 12, 1, 18), datetime(2026, 12, 2, 6),
+                dest=tmp_path / "d")
+    assert t.column("timestamp_ms").to_pylist() == [1, 2]
+
+
+@pytest.mark.parametrize("text,why", [("", "empty"), ("<html>proxy</html>\n", "not a manifest"),
+                                      ("path,bytes,rows,sha256\nv2/trades/binance/BTCUSDT/2026-12-01.parquet,1,1\n",
+                                       "incomplete")])
+def test_a_broken_manifest_is_an_error_not_a_missing_day(tmp_path, repo, text, why):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    (repo.src / "v2" / "manifests" / "2026-12-01.csv").write_text(text)
+    with pytest.raises(ValueError, match=why):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+
+
+def test_no_tables_and_a_single_table_name(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    with pytest.raises(ValueError, match="no tables"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=[], dest=tmp_path / "d")
+    dl.download("binance", "BTCUSDT", "2026-12-01", tables="trades", dest=tmp_path / "d")
+    assert (tmp_path / "d" / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet").exists()
+
+
+def test_a_failed_download_leaves_no_staging_behind(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    pq.write_table(pa.Table.from_pylist([{"timestamp_ms": 666}]),
+                   repo.src / "v2" / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet")
+    with pytest.raises(ValueError, match="checksum"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert not list((tmp_path / "d").glob(".download*"))
+
+
+def test_the_command_line_fails_when_nothing_was_saved(tmp_path, repo, monkeypatch):
+    import sys
+
+    from crypto_lob_stream import cli
+    monkeypatch.setattr(sys, "argv", ["crypto-lob-stream", "download", "--exchange", "binance", "--asset", "BTCUSDT",
+                                      "--start", "2099-01-01", "--out", str(tmp_path / "d")])
+    with pytest.warns(UserWarning), pytest.raises(SystemExit, match="nothing published"):
+        cli.main()
+
+
+def test_the_real_fetch_asks_hugging_face_for_the_right_file(tmp_path, monkeypatch):
+    import sys
+    import types
+    seen = {}
+
+    def fake(repo_id, filename, repo_type, revision, local_dir):
+        seen.update(repo_id=repo_id, filename=filename, repo_type=repo_type, revision=revision)
+        p = Path(local_dir) / filename
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+        return str(p)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(hf_hub_download=fake))
+    got = dl._fetch("Goooddy/crypto-lob-stream", "v2/x.csv", "abc123", tmp_path)
+    assert got == tmp_path / "v2" / "x.csv"
+    assert seen == {"repo_id": "Goooddy/crypto-lob-stream", "filename": "v2/x.csv", "repo_type": "dataset",
+                    "revision": "abc123"}
