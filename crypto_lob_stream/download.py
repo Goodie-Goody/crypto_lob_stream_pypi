@@ -161,8 +161,27 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                 got_path.unlink(missing_ok=True)
                 raise ValueError(f"{rel}: checksum {got} does not match the manifest's {want}")
             out.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(got_path, out)
+            if overwrite:
+                os.replace(got_path, out)
+            else:
+                _place_new(got_path, out, want)
             checked.append(out)
+
+
+def _place_new(src: Path, out: Path, want: str) -> None:
+    """Put a checked file at ``out`` without replacing anything that appeared there since
+    it was looked at (a hard link fails if the name exists; it is atomic)."""
+    try:
+        os.link(src, out)
+    except FileExistsError:
+        if _sha(out) != want:
+            raise FileExistsError(f"{out} appeared while downloading and differs from the published file. "
+                                  f"Move it away, or pass overwrite=True to replace it.") from None
+    except OSError:                         # no hard links here (some network drives): create, never replace
+        with open(src, "rb") as fin, open(out, "xb") as fout:
+            shutil.copyfileobj(fin, fout)
+    finally:
+        src.unlink(missing_ok=True)
 
 
 def load(
