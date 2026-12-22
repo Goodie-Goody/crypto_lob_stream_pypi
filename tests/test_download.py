@@ -143,3 +143,21 @@ def test_load_reads_only_files_checked_against_the_manifest(tmp_path, repo):
     with pytest.warns(UserWarning, match="2026-12-02"):
         t = dl.load("trades", "binance", "BTCUSDT", "2026-12-01", "2026-12-02", dest=tmp_path / "d")
     assert t.column("timestamp_ms").to_pylist() == [1]
+
+
+def test_a_file_that_appears_during_the_download_is_not_replaced(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    mine = tmp_path / "d" / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet"
+    real = dl._fetch
+
+    def fetch(repo_id, path, revision, staging):
+        got = real(repo_id, path, revision, staging)
+        if path.endswith(".parquet"):                     # compaction writes the day meanwhile
+            mine.parent.mkdir(parents=True, exist_ok=True)
+            pq.write_table(pa.Table.from_pylist([{"timestamp_ms": 42}]), mine)
+        return got
+    monkeypatch.setattr(dl, "_fetch", fetch)
+    with pytest.raises(FileExistsError, match="appeared"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert pq.read_table(mine).column("timestamp_ms").to_pylist() == [42]
+    assert not list((tmp_path / "d").glob(".download*"))
