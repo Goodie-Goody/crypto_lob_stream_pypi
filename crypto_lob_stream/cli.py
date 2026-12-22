@@ -119,6 +119,14 @@ def run_manifest(root: str, out: str = None):
 
 # ── Main entry point ──────────────────────────────────────────────────────────
 
+def _positive(text):
+    import argparse
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return n
+
+
 def _ms(text, end=False):
     """A day (YYYY-MM-DD, its start; with end=True, its last millisecond) or a time in ms."""
     if text is None:
@@ -216,7 +224,7 @@ def main():
     cb_parser.add_argument("--asset", required=True, help="as in the folder names: BTCUSDT, BTC/USD, BTC-USD ...")
     cb_parser.add_argument("--start", help="first day YYYY-MM-DD, or a time in ms (UTC)")
     cb_parser.add_argument("--end", help="last day YYYY-MM-DD (included), or a time in ms (UTC)")
-    cb_parser.add_argument("--levels", type=int, default=10, help="levels per side to compare (default 10)")
+    cb_parser.add_argument("--levels", type=_positive, default=10, help="levels per side to compare (default 10)")
     cb_parser.add_argument("--out", help="also write every checkpoint's result to this CSV file")
 
     # -- export subcommand

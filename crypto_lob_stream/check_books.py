@@ -13,9 +13,10 @@ shows whether the recording can be trusted there.
 One row per checkpoint: whether the best bid and ask agree, how many of the top
 ``levels`` levels per side match (price and size; ``levels_compared`` says how many
 there were), and whether the rebuilt book is crossed (best bid above best ask).
-On Binance the comparison is exact, apart from the levels in the one update
-message that spans the checkpoint's id (the checkpoint and the updates share one
-counter). Elsewhere the checkpoint comes over another connection and can be a moment
+On Binance the checkpoint and the updates share one counter, so the book is rebuilt
+to exactly its id; they should agree, apart from the levels in the one update message
+that spans the id, and a level that was outside the recorded depth (and so pruned)
+before moving into the top. Elsewhere the checkpoint comes over another connection and can be a moment
 ahead or behind, so a few levels near the top may differ in a busy second; a book
 that is wrong differs in most levels, or at the best prices, checkpoint after
 checkpoint.
@@ -31,7 +32,7 @@ from typing import Dict, List, Optional
 
 import pyarrow.parquet as pq
 
-from .reconstruct import REST_RACE_MS, REST_SNAPSHOT, reconstruct
+from .reconstruct import REST_SNAPSHOT, reconstruct
 
 FIELDS = ["checkpoint_ms", "checkpoint_id", "snapshot_ms", "best_bid_match", "best_ask_match",
           "levels", "levels_compared", "levels_matching", "share_matching", "crossed", "status", "detail"]
@@ -60,12 +61,15 @@ def check_books(
     start_ms: Optional[int] = None,
     end_ms: Optional[int] = None,
     levels: int = 10,
+    max_depth=...,
 ) -> List[dict]:
     """Rebuild the book at each checkpoint between ``start_ms`` and ``end_ms`` (receive
     times, ms) and compare the two. Returns one dict per checkpoint (keys in ``FIELDS``);
     ``status`` is ``match`` (best prices and every compared level agree), ``differs``,
     or ``no book`` (no snapshot before the checkpoint, or the rebuild failed: see
-    ``detail``)."""
+    ``detail``). ``max_depth`` is passed to reconstruct()."""
+    if not isinstance(levels, int) or levels < 1:
+        raise ValueError(f"levels must be a whole number of at least 1, not {levels!r}")
     base = Path(output_dir)
     found = _checkpoints(base / "checkpoints" / exchange / asset, start_ms, end_ms)
     if not found:
@@ -80,10 +84,10 @@ def check_books(
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
                 if exchange in REST_SNAPSHOT:
-                    # same counter: exactly the updates up to its id (received up to a minute after)
-                    book = reconstruct(str(base), exchange, asset, until_ms=t + REST_RACE_MS, until_id=cid)
+                    # same counter: the updates up to its id, whatever our clock did meanwhile
+                    book = reconstruct(str(base), exchange, asset, max_depth=max_depth, until_id=cid)
                 else:
-                    book = reconstruct(str(base), exchange, asset, until_ms=t)
+                    book = reconstruct(str(base), exchange, asset, max_depth=max_depth, until_ms=t)
         except (FileNotFoundError, ValueError) as e:
             row.update(status="no book", detail=str(e))
             out.append(row)
@@ -97,8 +101,9 @@ def check_books(
         compared = max(len(mine_b), len(theirs_b)) + max(len(mine_a), len(theirs_a))
         row.update(
             snapshot_ms=getattr(book, "snapshot_ms", None),
-            best_bid_match=bool(mine_b and theirs_b and mine_b[0][0] == theirs_b[0][0]),
-            best_ask_match=bool(mine_a and theirs_a and mine_a[0][0] == theirs_a[0][0]),
+            # a side empty in both agrees
+            best_bid_match=bool(mine_b and theirs_b and mine_b[0][0] == theirs_b[0][0]) or not (mine_b or theirs_b),
+            best_ask_match=bool(mine_a and theirs_a and mine_a[0][0] == theirs_a[0][0]) or not (mine_a or theirs_a),
             levels_compared=compared,
             levels_matching=same,
             share_matching=round(same / compared, 4) if compared else None,

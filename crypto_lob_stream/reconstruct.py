@@ -257,14 +257,22 @@ def reconstruct(
     else:
         # The latest snapshot at or before the time (and, on Binance, the id) asked for,
         # whichever file it is in: a compacted file can also hold later ones.
+        # Binance's and Kraken's ids never go back, so they order snapshots even when our
+        # clock was set back; elsewhere the time received does.
+        by_exchange_id = exchange in REST_SNAPSHOT or exchange == "kraken"
         best = None
         for i, sf in enumerate(snapshot_files):
+            if until_ms is not None and _all_after(sf, until_ms):
+                continue        # every snapshot in it is later (its stored statistics)
+            if by_id and (_min_id(sf) or 0) > until_id:
+                continue
             for r in pq.read_table(str(sf)).to_pylist():
                 if until_ms is not None and r["timestamp_ms"] > until_ms:
                     continue
                 if by_id and r["last_update_id"] > until_id:
                     continue
-                key = (r["timestamp_ms"], i, r["last_update_id"])
+                key = (r["last_update_id"], r["timestamp_ms"], i) if by_exchange_id \
+                    else (r["timestamp_ms"], i, r["last_update_id"])
                 if best is None or key > best[0]:
                     best = (key, [r])
                 elif key == best[0]:
@@ -301,6 +309,10 @@ def reconstruct(
     # CHAINED: the snapshot as loaded, to start again from when a later update links to it
     base = copy.deepcopy(book) if exchange in CHAINED else None
     chain, msg, take, broken, unlinked, stepped = None, object(), False, False, False, False
+    # With until_ms, the cut is where the rows (in the order received) first pass it: a row
+    # after that is after the time asked for, even if our clock was set back and stamps it
+    # earlier. Binance is cut by id instead, so its order doesn't matter.
+    past = False
     for f in sorted(depth_dir.glob("*.parquet"), key=_name_order):
         if our_clock:
             pass                # Coinbase (and Kraken without its times): every file is read
@@ -314,13 +326,28 @@ def reconstruct(
             flushed = _flush_time_ms(f)
             if flushed is not None and flushed + 1000 + FILE_SLACK_MS <= earliest:
                 continue        # saved well before the snapshot: nothing in it can come after
-        if until_ms is not None and _all_after(f, until_ms):
+        if until_id is not None and exchange in REST_SNAPSHOT and (_min_id(f) or 0) > until_id:
+            continue            # every update in it is newer than the id asked for
+        if until_ms is not None and exchange not in CHAINED and _all_after(f, until_ms):
             continue            # every row was received after the time asked for (its stored statistics)
+        if until_ms is not None and exchange in CHAINED and _all_after(f, max(until_ms, snapshot_ts) + FILE_SLACK_MS):
+            continue            # nor can the update that links to the snapshot be in it
         rows = pq.read_table(str(f)).to_pylist()
-        if until_ms is not None:
-            rows = [r for r in rows if r["timestamp_ms"] <= until_ms]
-        if until_id is not None and exchange in REST_SNAPSHOT:
-            rows = [r for r in rows if r["last_update_id"] <= until_id]
+        cut = len(rows)         # rows from here on are after the time asked for
+        if exchange in REST_SNAPSHOT:
+            if until_ms is not None:
+                rows = [r for r in rows if r["timestamp_ms"] <= until_ms]
+            if until_id is not None:
+                rows = [r for r in rows if r["last_update_id"] <= until_id]
+            cut = len(rows)
+        elif until_ms is not None:
+            if past:
+                cut = 0
+            else:
+                cut = next((k for k, r in enumerate(rows) if r["timestamp_ms"] > until_ms), len(rows))
+                past = cut < len(rows)
+            if exchange not in CHAINED:
+                rows = rows[:cut]
         if our_clock:
             # The updates carry the exchange's time and the snapshot ours, so the ids can't
             # be compared. Replay in the order received, which is the order of the rows,
@@ -355,7 +382,7 @@ def reconstruct(
             # the right one. The linking update must be from around the snapshot's time (a
             # minute's slack for our clock), as an id comes round again after each reset.
             mine = []
-            for r in rows:
+            for k, r in enumerate(rows):
                 ts, first = r["timestamp_ms"], r.get("first_update_id")
                 stepped = stepped or (last_ts - ts > 1000)
                 last_ts = max(last_ts, ts)
@@ -364,17 +391,23 @@ def reconstruct(
                     msg = this
                     linked = first is not None and chain is not None and first - offset == chain
                     if not linked and first is not None and first - offset == snapshot_anchor_id \
-                            and ts >= snapshot_ts - FILE_SLACK_MS:
+                            and ts >= snapshot_ts - FILE_SLACK_MS \
+                            and (until_ms is None or ts <= snapshot_ts + FILE_SLACK_MS):
                         book, mine, broken = copy.deepcopy(base), [], False      # (again) from the snapshot
                         linked = True
                     take = linked
                     if take:
                         chain = r["last_update_id"]
+                    elif k >= cut:
+                        pass                     # after the time asked for: says nothing about the book then
                     elif chain is not None and r["last_update_id"] > chain:
                         broken = True            # a newer update that doesn't follow on: one was lost
                     elif chain is None and ts >= snapshot_ts and r["last_update_id"] > snapshot_anchor_id:
                         unlinked = True
-                if take:
+                # rows after the time asked for still show where the chain starts (a later
+                # update linking to the snapshot means an earlier one was from before it),
+                # but are not applied
+                if take and k < cut:
                     mine.append(r)
             if mine:
                 book.apply_diffs(mine)
@@ -463,6 +496,24 @@ def _link_offset(exchange: str) -> int:
     from .exchanges import _EXCHANGES
     cls = _EXCHANGES.get(exchange)
     return getattr(cls, "sequence_link_offset", 1) if cls else 1
+
+
+def _min_id(path: Path) -> Optional[int]:
+    """The smallest last_update_id in a file, from its row-group statistics, or None."""
+    try:
+        meta = pq.ParquetFile(str(path)).metadata
+        col = meta.schema.to_arrow_schema().get_field_index("last_update_id")
+        if col < 0 or meta.num_row_groups == 0:
+            return None
+        lows = []
+        for g in range(meta.num_row_groups):
+            st = meta.row_group(g).column(col).statistics
+            if st is None or not st.has_min_max:
+                return None
+            lows.append(st.min)
+        return min(lows)
+    except Exception:  # noqa: BLE001 - unreadable statistics: read the file instead
+        return None
 
 
 def _max_id(path: Path) -> Optional[int]:
