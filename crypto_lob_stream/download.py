@@ -3,17 +3,20 @@ Download days of the published dataset (Hugging Face, ``Goooddy/crypto-lob-strea
 into a local folder laid out like the recorder's own output, so every tool in the
 package (``reconstruct``, ``export``, ``features``, ``manifest``) works on it as is.
 
-    from crypto_lob_stream import download, load
+    from crypto_lob_stream import download, load, reconstruct
 
-    root = download("binance", "BTCUSDT", "2026-12-01", "2026-12-03",
-                    tables=("depth", "snapshots", "trades"))
+    root = download("binance", "BTCUSDT", "2026-12-01", "2026-12-03", dest="./dec1-3")
     book = reconstruct(root, "binance", "BTCUSDT")
 
     trades = load("trades", "binance", "BTCUSDT", "2026-12-01")      # a pyarrow Table
 
 Every file is checked against the SHA-256 in that day's published manifest; a file
-already on disk with the right checksum is not downloaded again. Needs
-``pip install crypto-lob-stream[hub]``.
+already on disk with the right checksum is not downloaded again, and one that differs
+is never replaced unless you ask. Needs ``pip install crypto-lob-stream[hub]``.
+
+``reconstruct``, ``export`` and the others read everything in the folder they are
+given, so download into a folder of its own for each piece of work (``dest=``): the
+shared default folder may also hold other days.
 
 The dataset is CC BY-NC-SA 4.0: see its card before using it.
 """
@@ -24,9 +27,10 @@ import io
 import os
 import shutil
 import tempfile
-from datetime import date, timedelta
-from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Union
+import warnings
+from datetime import date, datetime, timedelta
+from pathlib import Path, PurePosixPath
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -35,13 +39,32 @@ REPO = "Goooddy/crypto-lob-stream"
 PREFIX = "v2"
 TABLES = ("depth", "snapshots", "trades", "checkpoints", "gaps", "connections",
           "funding", "funding_settlements", "open_interest", "liquidations")
-DEFAULT_DIR = Path(os.environ.get("CRYPTO_LOB_STREAM_DATA", Path.home() / ".cache" / "crypto-lob-stream"))
+PER_EXCHANGE = {"connections"}          # stored under asset "ALL", not per coin
 
 Day = Union[str, date]
 
 
+def default_dir() -> Path:
+    """Where downloads go when no ``dest`` is given: ``$CRYPTO_LOB_STREAM_DATA`` if set
+    (``~`` expanded), else ``~/.cache/crypto-lob-stream``. Read at each call."""
+    env = os.environ.get("CRYPTO_LOB_STREAM_DATA", "").strip()
+    return Path(env).expanduser() if env else Path.home() / ".cache" / "crypto-lob-stream"
+
+
+def _root(dest) -> Path:
+    if dest is None:
+        return default_dir()
+    if str(dest).strip() == "":
+        raise ValueError("dest is empty: give a folder, or leave it out for the default")
+    return Path(dest).expanduser()
+
+
 def _day(d: Day) -> date:
-    return d if isinstance(d, date) else date.fromisoformat(d)
+    if isinstance(d, datetime):         # a datetime is also a date: keep only the day
+        return d.date()
+    if isinstance(d, date):
+        return d
+    return date.fromisoformat(str(d))
 
 
 def _days(start: Day, end: Optional[Day]) -> List[date]:
@@ -49,6 +72,22 @@ def _days(start: Day, end: Optional[Day]) -> List[date]:
     if b < a:
         raise ValueError(f"end ({b}) is before start ({a})")
     return [a + timedelta(days=i) for i in range((b - a).days + 1)]
+
+
+def _series(exchange: str, asset: str) -> Tuple[str, str]:
+    """The asset as the recorder writes it (``BTCUSDT`` on OKX becomes ``BTC-USDT``, on
+    Kraken ``BTC/USD``). Refuses an unknown exchange, and any name that could reach
+    outside the folder."""
+    from .exchanges import get_exchange
+    try:
+        ex = get_exchange(exchange)
+    except Exception as e:  # noqa: BLE001 - its own error type for an unknown exchange
+        raise ValueError(f"unknown exchange {exchange!r}") from e
+    name = asset if asset == "ALL" else ex.normalize_symbol(asset)
+    parts = PurePosixPath(name).parts
+    if not name or name.startswith("/") or "\\" in name or any(p in ("", ".", "..") for p in parts):
+        raise ValueError(f"not an asset name: {asset!r}")
+    return exchange, name
 
 
 def _fetch(repo: str, path: str, revision: str, staging: Path) -> Path:
@@ -63,13 +102,25 @@ def _fetch(repo: str, path: str, revision: str, staging: Path) -> Path:
 
 def _manifest(repo: str, day: date, revision: str, staging: Path) -> Optional[Dict[str, str]]:
     """{path: sha256} for one day, or None if the day was not published."""
+    name = f"{PREFIX}/manifests/{day.isoformat()}.csv"
     try:
-        text = _fetch(repo, f"{PREFIX}/manifests/{day.isoformat()}.csv", revision, staging).read_text()
+        local = _fetch(repo, name, revision, staging)
     except Exception as e:  # noqa: BLE001 - huggingface_hub raises its own "not found" types
-        if type(e).__name__ in ("EntryNotFoundError", "RemoteEntryNotFoundError", "FileNotFoundError"):
+        if type(e).__name__ in ("EntryNotFoundError", "RemoteEntryNotFoundError"):
             return None
         raise
-    return {r["path"]: r["sha256"] for r in csv.DictReader(io.StringIO(text))}
+    reader = csv.DictReader(io.StringIO(local.read_text(encoding="utf-8-sig")))
+    if reader.fieldnames is None:
+        raise ValueError(f"{name} is empty")
+    if not {"path", "sha256"} <= set(reader.fieldnames):
+        raise ValueError(f"{name} is not a manifest (no path and sha256 columns)")
+    rows = list(reader)
+    sums = {}
+    for i, r in enumerate(rows, 2):
+        if not r.get("path") or not r.get("sha256") or len(r["sha256"]) != 64:
+            raise ValueError(f"{name} line {i} is incomplete")
+        sums[r["path"]] = r["sha256"]
+    return sums
 
 
 def _sha(path: Path) -> str:
@@ -80,12 +131,22 @@ def _sha(path: Path) -> str:
     return h.hexdigest()
 
 
+def _tables(tables) -> List[str]:
+    tables = [tables] if isinstance(tables, str) else list(tables)
+    if not tables:
+        raise ValueError(f"no tables asked for; choose from {list(TABLES)}")
+    bad = [t for t in tables if t not in TABLES]
+    if bad:
+        raise ValueError(f"unknown table(s) {bad}; choose from {list(TABLES)}")
+    return tables
+
+
 def download(
     exchange: str,
     asset: str,
     start: Day,
     end: Optional[Day] = None,
-    tables: Iterable[str] = ("depth", "snapshots", "trades"),
+    tables: Union[str, Iterable[str]] = ("depth", "snapshots", "trades"),
     dest: Union[str, Path, None] = None,
     repo: str = REPO,
     revision: str = "main",
@@ -93,11 +154,11 @@ def download(
 ) -> Path:
     """Download the days ``start`` to ``end`` (UTC, both included) of one series.
 
-    Files go to ``dest/{table}/{exchange}/{asset}/{day}.parquet`` (``dest`` defaults to
-    ``~/.cache/crypto-lob-stream``, or ``$CRYPTO_LOB_STREAM_DATA``) and the folder is
-    returned. ``asset`` is written as the recorder writes it: ``BTCUSDT`` on Binance,
-    Bybit and OKX spot, ``BTC-USDT-SWAP`` on OKX perpetuals, ``BTC/USD`` on Kraken,
-    ``BTC-USD`` on Coinbase.
+    Files go to ``dest/{table}/{exchange}/{asset}/{day}.parquet`` and the folder is
+    returned. ``dest`` defaults to :func:`default_dir`; use a folder of its own for each
+    piece of work, as ``reconstruct`` reads everything in the folder. ``asset`` may be
+    written either way (``BTCUSDT`` or ``BTC-USDT`` on OKX, ``BTCUSD`` or ``BTC/USD`` on
+    Kraken); ``connections`` is per exchange and is fetched whatever the asset.
 
     Days that weren't published, and tables a day doesn't have, are skipped and listed
     in a warning. A downloaded file whose checksum doesn't match its manifest raises
@@ -111,18 +172,15 @@ def download(
 
 def _download(exchange, asset, start, end, tables, dest, repo, revision, overwrite):
     """download(), also returning the files checked against the manifest in this call."""
-    import warnings
-
-    tables = list(tables)
-    bad = [t for t in tables if t not in TABLES]
-    if bad:
-        raise ValueError(f"unknown table(s) {bad}; choose from {list(TABLES)}")
-    root = Path(dest) if dest is not None else DEFAULT_DIR
+    tables = _tables(tables)
+    exchange, asset = _series(exchange, asset)
+    days = _days(start, end)
+    root = _root(dest)
     root.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".download-", dir=root))   # this call's own
     missing_days, missing_files, checked = [], [], []
     try:
-        _download_days(exchange, asset, _days(start, end), tables, root, staging, repo, revision,
+        _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                        missing_days, missing_files, checked, overwrite)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -141,7 +199,8 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
             missing_days.append(day.isoformat())
             continue
         for table in tables:
-            rel = f"{table}/{exchange}/{asset}/{day.isoformat()}.parquet"
+            who = "ALL" if table in PER_EXCHANGE else asset
+            rel = f"{table}/{exchange}/{who}/{day.isoformat()}.parquet"
             want = sums.get(f"{PREFIX}/{rel}")
             if want is None:
                 missing_files.append(rel)
@@ -210,6 +269,14 @@ def load(
     return pa.concat_tables(parts, promote_options="default")
 
 
-def clear_cache(dest: Union[str, Path, None] = None) -> None:
-    """Delete the default download folder (or ``dest``)."""
-    shutil.rmtree(Path(dest) if dest is not None else DEFAULT_DIR, ignore_errors=True)
+def clear_cache(dest: Union[str, Path, None] = None) -> List[Path]:
+    """Delete what download() put in the default folder (or ``dest``): its table folders
+    and any staging left by an interrupted download. Nothing else in the folder is
+    touched, so pointing it at the wrong folder can't empty it. Returns what was deleted."""
+    root = _root(dest)
+    gone = []
+    for p in [root / t for t in TABLES] + sorted(root.glob(".download-*")):
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+            gone.append(p)
+    return gone

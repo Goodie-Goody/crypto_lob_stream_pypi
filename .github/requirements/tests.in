@@ -4,6 +4,7 @@ numba>=0.59
 numpy>=1.24
 polars>=1.0
 pyarrow>=14.0
+huggingface_hub>=0.23
 pytest
 python-dotenv>=1.0
 pyyaml>=6.0

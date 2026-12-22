@@ -4,7 +4,7 @@ from .reconstruct import BookReconstructor, reconstruct, DEFAULT_MAX_DEPTH
 from .compaction import compact, compact_tree
 from .audit import audit_coverage, audit_file, CoverageResult, summarize
 from .manifest import build_manifest, summarize_by_day, write_manifest
-from .download import download, load
+from .download import clear_cache, download, load
 
 __all__ = [
     "LOBStreamer",
@@ -24,6 +24,7 @@ __all__ = [
     "write_manifest",
     "download",
     "load",
+    "clear_cache",
 ]
 
 from importlib.metadata import version as _pkg_version, PackageNotFoundError as _PkgNotFoundError
