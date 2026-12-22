@@ -53,8 +53,13 @@ features = [
     "numba>=0.59",
     "pyyaml>=6.0",
 ]
+# Downloading the published dataset: pip install crypto-lob-stream[hub]
+hub = [
+    "huggingface_hub>=0.23",
+]
 # Install everything
 all = [
+    "huggingface_hub>=0.23",
     "google-cloud-storage>=2.0",
     "uvloop>=0.19; sys_platform != 'win32'",
     "polars>=1.0",

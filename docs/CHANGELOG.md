@@ -2,6 +2,10 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
 
+## Unreleased
+
+- **New: `download()`, `load()` and `crypto-lob-stream download`** fetch days of the published dataset ([Goooddy/crypto-lob-stream](https://huggingface.co/datasets/Goooddy/crypto-lob-stream)) into a folder laid out like the recorder's own, so `reconstruct`, `export`, `features` and `manifest` work on it as they are. Every file is checked against the SHA-256 in that day's manifest, and a file already there with the right checksum isn't downloaded again. A file already there that differs (your own recording, say) is never replaced unless you ask (`overwrite=True`, `--overwrite`). Each call stages its files in a folder of its own, so two downloads into one folder don't disturb each other. `load()` returns one table over a range of days as a pyarrow Table, reading only files checked against the manifest. Assets may be written either way (`BTCUSDT` becomes `BTC-USDT` on OKX, `BTC/USD` on Kraken), names that could reach outside the folder are refused, and `clear_cache()` deletes only what `download()` put there. Needs `pip install crypto-lob-stream[hub]`.
+
 ## 0.14.1 (21 December 2026)
 
 - **Stopping the recorder no longer loses data.** `systemctl stop`, `docker stop` and `kill` send SIGTERM, which nothing handled, so the last flush never ran and every stop or restart lost up to `flush_interval` seconds of rows. SIGTERM now stops it the same way as Ctrl+C, saving everything buffered.
