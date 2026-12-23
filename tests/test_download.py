@@ -616,20 +616,24 @@ def test_clear_cache_never_removes_staging_before_its_download_locks_it(tmp_path
         go.wait(10)
         return d
     monkeypatch.setattr(dl.tempfile, "mkdtemp", mkdtemp_then_pause)
-    cleaned, real_place = threading.Event(), dl._place_new
+    cleaned, real_fetch = threading.Event(), dl._fetch
 
-    def place_after_cleanup(*a):                                # cleanup runs before the file is placed,
-        assert cleaned.wait(10)                                 # so it can only have seen the staging
-        return real_place(*a)
-    monkeypatch.setattr(dl, "_place_new", place_after_cleanup)
+    def fetch_after_cleanup(repo_id, path, *a):                 # outside the folder lock, with staging locked:
+        if path.endswith(".parquet"):                           # cleanup finishes before the file is placed,
+            assert cleaned.wait(10)                             # so it can only have seen the staging
+        return real_fetch(repo_id, path, *a)
+    monkeypatch.setattr(dl, "_fetch", fetch_after_cleanup)
     worker, wbox = _in_thread(dl.download, "binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=root)
     assert made.wait(10)
     cleaner, cbox = _in_thread(dl.clear_cache, root)
     cleaner.join(0.5)
+    assert cleaner.is_alive()                                   # waiting for the folder lock
     go.set()
     cleaner.join(10)
+    assert not cleaner.is_alive()                               # finished before the download goes on
     cleaned.set()
     worker.join(10)
+    assert not worker.is_alive()
     assert "error" not in wbox, wbox.get("error")
     assert "error" not in cbox and _day_file(root).exists()
 
