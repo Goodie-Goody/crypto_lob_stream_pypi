@@ -200,8 +200,12 @@ def _download(exchange, asset, start, end, tables, dest, repo, revision, overwri
         _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                        missing_days, missing_files, checked, overwrite)
     finally:
-        lock.close()                                            # unlocks it too
-        shutil.rmtree(staging, ignore_errors=True)
+        lock.close()                                            # always: this download no longer holds it
+        try:
+            with _folder_lock(root):                            # so cleanup never meets it half removed
+                shutil.rmtree(staging, ignore_errors=True)
+        except OSError:                                         # folder lock timed out: clear_cache() removes
+            pass                                                # it later; the download's own result stands
     if missing_days:
         warnings.warn(f"not published: {', '.join(missing_days)}", UserWarning, stacklevel=3)
     if missing_files:
@@ -450,7 +454,10 @@ def _clear(root: Path) -> List[Path]:
             _prune(mark.parent, root)
     for p in sorted(root.glob(".download-*")):
         if p.is_dir() and not p.is_symlink() and not _running(p):
-            shutil.rmtree(p)                                    # an error here is raised, not hidden
+            try:
+                shutil.rmtree(p)                                # any other error is raised, not hidden
+            except FileNotFoundError:
+                continue                                        # removed meanwhile: nothing left to do
             gone.append(p)
     return gone
 
