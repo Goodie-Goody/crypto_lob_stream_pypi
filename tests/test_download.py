@@ -381,6 +381,7 @@ def test_clear_cache_removes_staging_left_by_a_killed_download(tmp_path):
     for p in [left / "x.parquet", left, left.parent, left.parent.parent]:
         os.utime(p, (old, old))
     assert dl.clear_cache(tmp_path / "d") == [tmp_path / "d" / ".download-abc123"]
+    assert not (tmp_path / "d" / ".download-abc123").exists()
 
 
 def test_a_time_with_a_zone_counts_as_its_utc_day(tmp_path, repo):
@@ -446,3 +447,90 @@ def test_the_command_line_reports_drive_and_network_errors_plainly(tmp_path, rep
                                       "BTCUSDT", "--start", "2026-12-01", "--out", str(tmp_path / "d")])
     with pytest.raises(SystemExit, match="download: network is down"):
         cli.main()
+
+
+# ── CodeRabbit on #65 ───────────────────────────────────────────────────────
+
+def _day_file(root, asset="BTCUSDT", day="2026-12-01"):
+    return root / "trades" / "binance" / asset / f"{day}.parquet"
+
+
+def test_clear_cache_keeps_a_downloaded_file_you_replaced_with_your_own(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    _day_file(root).write_bytes(b"my own recording now")
+    assert dl.clear_cache(root) == []
+    assert _day_file(root).read_bytes() == b"my own recording now"
+
+
+def test_clear_cache_never_follows_a_link_out_of_the_folder(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    elsewhere = tmp_path / "recordings" / "trades"
+    shutil.copytree(root / "trades", elsewhere)                 # the same file, in another tree
+    shutil.rmtree(root / "trades")
+    try:
+        (root / "trades").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symbolic links here")
+    dl.clear_cache(root)
+    assert _day_file(tmp_path / "recordings").exists()
+
+
+def test_a_download_whose_record_cannot_be_written_places_nothing(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    real = dl._mark
+
+    def broken(root, rel, sha):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(dl, "_mark", broken)
+    with pytest.raises(PermissionError):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert not _day_file(tmp_path / "d").exists()
+    monkeypatch.setattr(dl, "_mark", real)
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert dl.clear_cache(root) == [_day_file(root)]           # the retry is tracked
+
+
+def test_a_download_during_clear_cache_stays_tracked(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    repo("2026-12-01", "trades", [{"timestamp_ms": 2}], asset="ETHUSDT")
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    real, done = dl._sha, []
+
+    def sha_then_another_download(path):
+        if not done:
+            done.append(True)                                   # another download, mid-clear
+            dl.download("binance", "ETHUSDT", "2026-12-01", tables=["trades"], dest=root)
+        return real(path)
+    monkeypatch.setattr(dl, "_sha", sha_then_another_download)
+    assert dl.clear_cache(root) == [_day_file(root)]
+    monkeypatch.setattr(dl, "_sha", real)
+    assert dl.clear_cache(root) == [_day_file(root, "ETHUSDT")]
+
+
+def test_clear_cache_leaves_a_running_download_however_long_it_is_quiet(tmp_path, repo, monkeypatch):
+    import os
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    real, cleared = dl._sha, []
+
+    def slow_hash(path):                                       # a long hash: staging looks old
+        if ".download-" in str(path) and not cleared:
+            staging = next(p for p in path.parents if p.name.startswith(".download-"))
+            for p in [staging, *staging.rglob("*")]:
+                os.utime(p, (1_000_000_000, 1_000_000_000))
+            cleared.append(dl.clear_cache(tmp_path / "d"))
+        return real(path)
+    monkeypatch.setattr(dl, "_sha", slow_hash)
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert cleared == [[]] and _day_file(root).exists()
+
+
+def test_clear_cache_says_so_when_it_cannot_remove_staging(tmp_path, monkeypatch):
+    (tmp_path / "d" / ".download-abc123").mkdir(parents=True)
+
+    def refuse(path, *a, **k):
+        raise PermissionError("not allowed")
+    monkeypatch.setattr(dl.shutil, "rmtree", refuse)
+    with pytest.raises(PermissionError):
+        dl.clear_cache(tmp_path / "d")
