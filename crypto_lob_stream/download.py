@@ -27,9 +27,11 @@ import io
 import os
 import shutil
 import tempfile
+import time
+from contextlib import contextmanager
 import warnings
-from datetime import date, datetime, timedelta
-from pathlib import Path, PurePosixPath
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import pyarrow as pa
@@ -40,6 +42,9 @@ PREFIX = "v2"
 TABLES = ("depth", "snapshots", "trades", "checkpoints", "gaps", "connections",
           "funding", "funding_settlements", "open_interest", "liquidations")
 PER_EXCHANGE = {"connections"}          # stored under asset "ALL", not per coin
+MARKS = ".lob-downloads"                # in dest: one small file per downloaded file, holding its checksum
+LOCK = ".lock"                          # in each staging folder, locked while its download runs
+FOLDER_LOCK = ".lob-downloads.lock"     # in dest: downloads and clear_cache() take turns on it
 
 Day = Union[str, date]
 
@@ -60,7 +65,9 @@ def _root(dest) -> Path:
 
 
 def _day(d: Day) -> date:
-    if isinstance(d, datetime):         # a datetime is also a date: keep only the day
+    if isinstance(d, datetime):         # a datetime is also a date: keep only its UTC day
+        if d.utcoffset() is not None:
+            d = d.astimezone(timezone.utc)
         return d.date()
     if isinstance(d, date):
         return d
@@ -84,10 +91,9 @@ def _series(exchange: str, asset: str) -> Tuple[str, str]:
     except Exception as e:  # noqa: BLE001 - its own error type for an unknown exchange
         raise ValueError(f"unknown exchange {exchange!r}") from e
     name = asset if asset == "ALL" else ex.normalize_symbol(asset)
-    parts = PurePosixPath(name).parts
-    if not name or name.startswith("/") or "\\" in name or any(p in ("", ".", "..") for p in parts):
+    if not name or "\\" in name or any(p in ("", ".", "..") for p in name.split("/")):
         raise ValueError(f"not an asset name: {asset!r}")
-    return exchange, name
+    return exchange.lower(), name                       # folders are lower case, as the recorder writes
 
 
 def _fetch(repo: str, path: str, revision: str, staging: Path) -> Path:
@@ -117,9 +123,12 @@ def _manifest(repo: str, day: date, revision: str, staging: Path) -> Optional[Di
     rows = list(reader)
     sums = {}
     for i, r in enumerate(rows, 2):
-        if not r.get("path") or not r.get("sha256") or len(r["sha256"]) != 64:
+        sha = (r.get("sha256") or "").strip().lower()
+        if not r.get("path") or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
             raise ValueError(f"{name} line {i} is incomplete")
-        sums[r["path"]] = r["sha256"]
+        if sums.get(r["path"], sha) != sha:
+            raise ValueError(f"{name} names {r['path']} twice, with different checksums")
+        sums[r["path"]] = sha
     return sums
 
 
@@ -177,12 +186,21 @@ def _download(exchange, asset, start, end, tables, dest, repo, revision, overwri
     days = _days(start, end)
     root = _root(dest)
     root.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".download-", dir=root))   # this call's own
+    with _folder_lock(root):                                    # cleanup never sees it unlocked
+        staging = Path(tempfile.mkdtemp(prefix=".download-", dir=root))   # this call's own
+        try:
+            lock = open(staging / LOCK, "a+b")
+            if not _try_lock(lock):                             # pragma: no cover - just made it
+                raise OSError(f"could not lock {staging}")
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
     missing_days, missing_files, checked = [], [], []
     try:
         _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                        missing_days, missing_files, checked, overwrite)
     finally:
+        lock.close()                                            # unlocks it too
         shutil.rmtree(staging, ignore_errors=True)
     if missing_days:
         warnings.warn(f"not published: {', '.join(missing_days)}", UserWarning, stacklevel=3)
@@ -220,16 +238,90 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                 got_path.unlink(missing_ok=True)
                 raise ValueError(f"{rel}: checksum {got} does not match the manifest's {want}")
             out.parent.mkdir(parents=True, exist_ok=True)
-            if overwrite:
-                os.replace(got_path, out)
-            else:
-                _place_new(got_path, out, want)
+            with _folder_lock(root):                            # mark and place as one step for clear_cache()
+                mark = _mark(root, rel, want)                   # before placing: no untracked file
+                try:
+                    if overwrite:
+                        os.replace(got_path, out)
+                        placed = True
+                    else:
+                        placed = _place_new(got_path, out, want)
+                except BaseException:
+                    mark.unlink(missing_ok=True)
+                    raise
+                if not placed:                                  # an identical file got there first: not ours
+                    mark.unlink(missing_ok=True)
             checked.append(out)
 
 
-def _place_new(src: Path, out: Path, want: str) -> None:
+@contextmanager
+def _folder_lock(root: Path, wait_s: float = 600):
+    """Hold the folder's lock: downloads take it only while they make staging or mark and
+    place a file, clear_cache() for its whole run, so neither sees the other half done."""
+    f = open(root / FOLDER_LOCK, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            deadline = time.monotonic() + wait_s
+            while True:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"{root} is locked by another download or clear_cache()") from None
+                    time.sleep(0.05)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        f.close()                                               # unlocks it too
+
+
+def _mark(root: Path, rel: str, sha: str) -> Path:
+    """Note a file download() is about to place: one small file per download, holding its
+    checksum, so clear_cache() deletes it only while it is still that file. Written
+    before the file is placed, so a failure here leaves nothing untracked."""
+    mark = root / MARKS / (rel + ".sha256")
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(sha + "\n", encoding="ascii")
+    return mark
+
+
+def _try_lock(f) -> bool:
+    """Lock an open file without waiting; False if someone else holds it. The lock goes
+    when the file is closed, or when its process ends, killed or not."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _running(staging: Path) -> bool:
+    """Whether a download is still using this staging folder (it holds the lock)."""
+    lock = staging / LOCK
+    if not lock.exists():
+        return False
+    try:
+        f = open(lock, "a+b")
+    except OSError:                                             # can't open it: leave it be
+        return True
+    with f:
+        return not _try_lock(f)
+
+
+def _place_new(src: Path, out: Path, want: str) -> bool:
     """Put a checked file at ``out`` without replacing anything that appeared there since
-    it was looked at. A hard link does that in one step (it fails if the name exists).
+    it was looked at. Returns False if an identical file got there first (not ours). A hard link does that in one step (it fails if the name exists).
     Where there are none (some network drives), the file is copied next to ``out`` under
     a hidden name first and only then given its name, so a reader never sees half of it."""
     def appeared():
@@ -239,15 +331,17 @@ def _place_new(src: Path, out: Path, want: str) -> None:
     try:
         try:
             os.link(src, out)
+            return True
         except FileExistsError:
             appeared()
+            return False
         except OSError:
-            _place_by_copy(src, out, appeared)
+            return _place_by_copy(src, out, appeared)
     finally:
         src.unlink(missing_ok=True)
 
 
-def _place_by_copy(src: Path, out: Path, appeared) -> None:
+def _place_by_copy(src: Path, out: Path, appeared) -> bool:
     fd, tmp = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".part", dir=out.parent)
     tmp = Path(tmp)
     try:
@@ -255,8 +349,10 @@ def _place_by_copy(src: Path, out: Path, appeared) -> None:
             shutil.copyfileobj(fin, fout)
         try:
             _rename_no_replace(tmp, out)
+            return True
         except FileExistsError:
             appeared()
+            return False
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -318,13 +414,66 @@ def load(
 
 
 def clear_cache(dest: Union[str, Path, None] = None) -> List[Path]:
-    """Delete what download() put in the default folder (or ``dest``): its table folders
-    and any staging left by an interrupted download. Nothing else in the folder is
-    touched, so pointing it at the wrong folder can't empty it. Returns what was deleted."""
+    """Delete what download() put in the default folder (or ``dest``): each file it placed
+    there, as long as it is still the file it placed (same checksum), and staging left
+    by an interrupted download. Anything else, your own recordings in the same table
+    folders included, is never touched; neither is anything reached through a symbolic
+    link, nor the staging of a download still running. Downloads into the folder wait
+    while it runs. Returns what was deleted; a folder that can't be removed raises."""
     root = _root(dest)
-    gone = []
-    for p in [root / t for t in TABLES] + sorted(root.glob(".download-*")):
-        if p.is_dir() and not p.is_symlink():
-            shutil.rmtree(p)
+    if not root.is_dir():
+        return []
+    with _folder_lock(root):
+        return _clear(root)
+
+
+def _clear(root: Path) -> List[Path]:
+    gone: List[Path] = []
+    marks = root / MARKS
+    if marks.is_dir() and not marks.is_symlink():
+        for mark in _marks_now(marks):
+            if _through_link(marks, mark):
+                continue
+            rel = mark.relative_to(marks).as_posix()[: -len(".sha256")]
+            parts = rel.split("/")
+            if parts[0] not in TABLES or any(x in ("", ".", "..") for x in parts):
+                continue                                        # not a mark download() wrote
+            p = root.joinpath(*parts)
+            if _through_link(root, p):
+                mark.unlink()                                   # never follow it, and stop tracking it
+                continue
+            if p.is_file() and _sha(p) == mark.read_text(encoding="ascii").strip():
+                p.unlink()
+                gone.append(p)
+                _prune(p.parent, root)
+            mark.unlink()                    # deleted, gone already, or no longer the file we placed
+            _prune(mark.parent, root)
+    for p in sorted(root.glob(".download-*")):
+        if p.is_dir() and not p.is_symlink() and not _running(p):
+            shutil.rmtree(p)                                    # an error here is raised, not hidden
             gone.append(p)
     return gone
+
+
+def _marks_now(marks: Path) -> List[Path]:
+    return sorted(marks.rglob("*.sha256"))
+
+
+def _through_link(root: Path, p: Path) -> bool:
+    """Whether ``p`` or any folder between ``root`` and it is a symbolic link."""
+    cur = root
+    for part in p.relative_to(root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def _prune(folder: Path, root: Path) -> None:
+    """Remove folders left empty, up to (not including) ``root``."""
+    while folder != root and root in folder.parents:
+        try:
+            folder.rmdir()                                  # only if empty
+        except OSError:
+            return
+        folder = folder.parent
