@@ -527,10 +527,53 @@ def test_clear_cache_leaves_a_running_download_however_long_it_is_quiet(tmp_path
 
 
 def test_clear_cache_says_so_when_it_cannot_remove_staging(tmp_path, monkeypatch):
+    import os
     (tmp_path / "d" / ".download-abc123").mkdir(parents=True)
+    os.utime(tmp_path / "d" / ".download-abc123", (1_000_000_000, 1_000_000_000))     # left long ago
 
     def refuse(path, *a, **k):
         raise PermissionError("not allowed")
     monkeypatch.setattr(dl.shutil, "rmtree", refuse)
     with pytest.raises(PermissionError):
         dl.clear_cache(tmp_path / "d")
+
+
+def test_clear_cache_at_the_start_of_a_download_leaves_its_staging(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    real, cleared = dl._try_lock, []
+
+    def clear_before_locking(f):                               # between making staging and locking it
+        if not cleared:
+            cleared.append(dl.clear_cache(tmp_path / "d"))
+        return real(f)
+    monkeypatch.setattr(dl, "_try_lock", clear_before_locking)
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    assert cleared == [[]] and _day_file(root).exists()
+
+
+def test_a_download_that_marks_its_file_while_clear_cache_starts_stays_tracked(tmp_path, repo, monkeypatch):
+    import threading
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    repo("2026-12-01", "trades", [{"timestamp_ms": 2}], asset="ETHUSDT")
+    root = tmp_path / "d"
+    dl.download("binance", "ETHUSDT", "2026-12-01", tables=["trades"], dest=root)      # an earlier download
+    marked, go, real_place, real_marks = threading.Event(), threading.Event(), dl._place_new, dl._marks_now
+
+    def place_later(*a):                                       # marked, not yet placed
+        marked.set()
+        go.wait(10)
+        return real_place(*a)
+    monkeypatch.setattr(dl, "_place_new", place_later)
+    worker = threading.Thread(target=dl.download, args=("binance", "BTCUSDT", "2026-12-01"),
+                              kwargs={"tables": ["trades"], "dest": root})
+
+    def marks_with_a_download_starting(folder):                # it starts as cleanup begins
+        worker.start()
+        assert marked.wait(10)
+        return real_marks(folder)
+    monkeypatch.setattr(dl, "_marks_now", marks_with_a_download_starting)
+    assert dl.clear_cache(root) == [_day_file(root, "ETHUSDT")]
+    go.set()
+    worker.join(10)
+    monkeypatch.setattr(dl, "_marks_now", real_marks)
+    assert dl.clear_cache(root) == [_day_file(root)]           # its mark survived: still tracked

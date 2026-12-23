@@ -27,6 +27,7 @@ import io
 import os
 import shutil
 import tempfile
+import time
 import warnings
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -42,6 +43,7 @@ TABLES = ("depth", "snapshots", "trades", "checkpoints", "gaps", "connections",
 PER_EXCHANGE = {"connections"}          # stored under asset "ALL", not per coin
 MARKS = ".lob-downloads"                # in dest: one small file per downloaded file, holding its checksum
 LOCK = ".lock"                          # in each staging folder, locked while its download runs
+STARTING_S = 60                         # a staging folder this new may not be locked yet: left alone
 
 Day = Union[str, date]
 
@@ -389,8 +391,9 @@ def clear_cache(dest: Union[str, Path, None] = None) -> List[Path]:
     gone: List[Path] = []
     marks = root / MARKS
     if marks.is_dir() and not marks.is_symlink():
-        running = any(_running(p) for p in root.glob(".download-*") if p.is_dir())
-        for mark in sorted(marks.rglob("*.sha256")):
+        listed = _marks_now(marks)                              # first, so a download marking later isn't in it,
+        running = any(_busy(p) for p in root.glob(".download-*") if p.is_dir())   # and one marking earlier is busy
+        for mark in listed:
             if _through_link(marks, mark):
                 continue
             rel = mark.relative_to(marks).as_posix()[: -len(".sha256")]
@@ -412,10 +415,25 @@ def clear_cache(dest: Union[str, Path, None] = None) -> List[Path]:
             mark.unlink()                                       # deleted, or no longer the file we placed
             _prune(mark.parent, root)
     for p in sorted(root.glob(".download-*")):
-        if p.is_dir() and not p.is_symlink() and not _running(p):
+        if p.is_dir() and not p.is_symlink() and not _busy(p):
             shutil.rmtree(p)                                    # an error here is raised, not hidden
             gone.append(p)
     return gone
+
+
+def _marks_now(marks: Path) -> List[Path]:
+    return sorted(marks.rglob("*.sha256"))
+
+
+def _busy(staging: Path) -> bool:
+    """Whether a download may be using this staging folder: it holds the lock, or the
+    folder is so new that its download may not have taken the lock yet."""
+    try:
+        if time.time() - staging.stat().st_mtime < STARTING_S:
+            return True
+    except FileNotFoundError:
+        return False
+    return _running(staging)
 
 
 def _through_link(root: Path, p: Path) -> bool:
