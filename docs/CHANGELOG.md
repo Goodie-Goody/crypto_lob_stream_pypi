@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **Windows:** `features`, `export` and `all` now install `tzdata` there, since Windows has no time zone files: before, every features month failed on Windows with "No time zone found with key UTC". On a disk without hard links, a writer that finds another's lock file still being deleted waits for it instead of failing the write. The whole test suite now runs on Windows and macOS as well as Linux.
 - **New: `check_books()` and `crypto-lob-stream check-books`** rebuild the book at every checkpoint and compare it with the checkpoint: best prices, how many of the top levels agree, crossed books. One row per checkpoint, a summary, and an optional CSV. See [Checking a book against checkpoints](ORDER_BOOKS.md#checking-a-book-against-checkpoints).
 - `reconstruct()` can rebuild the book as it was at a given time (`until_ms`), and on Binance up to a given update id (`until_id`). The book says which snapshot it started from (`book.snapshot_ms`). The time is cut where the updates, in the order received, first pass it, so a clock set back can't let a later update in; on Binance the cut is by id alone. Binance and Kraken snapshots are chosen by the exchange's own ids, which never go back. Files wholly after the cut are not read.
 

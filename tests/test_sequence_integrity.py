@@ -75,7 +75,9 @@ def test_bybit_mid_connection_snapshot_is_stored_and_reanchors(tmp_path):
     ]
     s = asyncio.run(_run(
         tmp_path, "bybit", "BTCUSDT", msgs,
-        done=lambda s: len(s._depth_buffer.get("bybit:BTCUSDT", [])) >= 4,
+        done=lambda s: len(s._depth_buffer.get("bybit:BTCUSDT", [])) >= 4
+        and len(_snapshot_files(tmp_path, "bybit", "BTCUSDT")) >= 2,     # saved in the background
+        timeout=10.0,
     ))
     assert len(_snapshot_files(tmp_path, "bybit", "BTCUSDT")) == 2
     assert s._gap_buffer.get("bybit:BTCUSDT", []) == []

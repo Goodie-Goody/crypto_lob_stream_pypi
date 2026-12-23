@@ -5,6 +5,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 import importlib
+from pathlib import Path
 
 rc = importlib.import_module("crypto_lob_stream.reconstruct")
 from crypto_lob_stream.reconstruct import BookReconstructor, reconstruct
@@ -161,7 +162,7 @@ def test_chained_replay_goes_a_file_at_a_time(tmp_path, monkeypatch):
     events = []
     real_apply, real_read = BookReconstructor.apply_diffs, rc.pq.read_table
     monkeypatch.setattr(BookReconstructor, "apply_diffs", lambda self, rows: (events.append("apply"), real_apply(self, rows))[1])
-    monkeypatch.setattr(rc.pq, "read_table", lambda p, *x, **k: (events.append("read" if "/depth/" in str(p) else "snap"),
+    monkeypatch.setattr(rc.pq, "read_table", lambda p, *x, **k: (events.append("read" if "depth" in Path(p).parts else "snap"),
                                                                   real_read(p, *x, **k))[1])
     reconstruct(str(tmp_path), ex, a)
     depth = [e for e in events if e != "snap"]

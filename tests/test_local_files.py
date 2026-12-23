@@ -62,3 +62,21 @@ def test_many_writers_at_the_same_moment(tmp_path, disk):
         assert all(pool.map(lambda x: write(tmp_path, x), range(64)))
     assert sorted(pq.read_table(p)["x"][0].as_py() for p in tmp_path.rglob("*.parquet")) == list(range(64))
     assert len(files(tmp_path)) == 64                  # nothing else left behind
+
+
+def test_a_lock_still_being_deleted_is_waited_for_not_a_failed_write(tmp_path, monkeypatch):
+    """Windows says 'permission denied', not 'exists', while another writer's lock file
+    is still being deleted. That is a busy name, not a failed write or a collision."""
+    def refuse(a, b):
+        raise OSError(errno.EPERM, "not supported")
+    monkeypatch.setattr(os, "link", refuse)
+    real_open, refused = os.open, []
+
+    def open_busy_once(path, flags, *a):
+        if str(path).endswith(".lock") and not refused:
+            refused.append(path)
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, flags, *a)
+    monkeypatch.setattr(os, "open", open_busy_once)
+    assert write(tmp_path, 1)
+    assert refused and files(tmp_path) == ["2026-12-20-120000.parquet"]   # its own name, no _dup
