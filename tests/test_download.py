@@ -637,3 +637,18 @@ def test_clear_cache_never_removes_staging_before_its_download_locks_it(tmp_path
     assert "error" not in wbox, wbox.get("error")
     assert "error" not in cbox and _day_file(root).exists()
 
+
+
+def test_staging_that_disappears_during_clear_cache_is_not_an_error(tmp_path, monkeypatch):
+    """A download finishing removes its staging while cleanup looks at it: gone is fine."""
+    import os
+    staging = tmp_path / "d" / ".download-abc123"
+    staging.mkdir(parents=True)
+    os.utime(staging, (1_000_000_000, 1_000_000_000))
+    real = dl._running
+
+    def finished_meanwhile(p):
+        shutil.rmtree(p)                                        # the download cleaned up just now
+        return real(p)
+    monkeypatch.setattr(dl, "_running", finished_meanwhile)
+    assert dl.clear_cache(tmp_path / "d") == []                 # nothing it removed, and no error
