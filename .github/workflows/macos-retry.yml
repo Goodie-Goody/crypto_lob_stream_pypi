@@ -1,0 +1,39 @@
+name: macOS retry
+
+# GitHub often has no Mac free, so macOS jobs get cancelled without running ("not acquired
+# by Runner ... capacity constraints"). Early each morning, re-run every macOS job from the
+# last 7 days that was cancelled, so its pull request or commit gets a real result. Jobs that
+# ran and failed are never re-run: a real failure stays visible. Older runs drop out of the
+# window, so each one is retried for 7 days at most.
+on:
+  schedule:
+    - cron: "41 4 * * *"          # 04:41 UTC daily, when Macs are easier to get
+  workflow_dispatch:
+
+permissions:
+  actions: write                  # to re-run jobs; nothing else
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          set -euo pipefail
+          since=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          n=0
+          for wf in test.yml macos-weekly.yml; do
+            for run in $(gh api "repos/$REPO/actions/workflows/$wf/runs?status=completed&created=%3E%3D$since&per_page=100" \
+                           --paginate --jq '.workflow_runs[].id'); do
+              for job in $(gh api "repos/$REPO/actions/runs/$run/jobs?filter=latest" \
+                             --jq '.jobs[] | select(.name | test("macos")) | select(.conclusion == "cancelled") | .id'); do
+                echo "Re-running cancelled macOS job $job (run $run)"
+                gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" >/dev/null || echo "::warning::could not re-run job $job"
+                n=$((n + 1))
+              done
+            done
+          done
+          echo "$n cancelled macOS job(s) re-run."
