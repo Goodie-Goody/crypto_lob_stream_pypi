@@ -305,7 +305,6 @@ def test_a_copy_that_fails_leaves_nothing_at_the_place(tmp_path, repo, monkeypat
     assert list(day.iterdir()) == []                                        # no half file, no hidden copy
 
 
-@pytest.mark.skipif(not sys.platform.startswith(("linux", "darwin")), reason="Linux and macOS rename calls")
 def test_without_hard_links_a_file_made_meanwhile_is_not_replaced(tmp_path, repo, monkeypatch):
     repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
     _no_hard_links(monkeypatch)
@@ -325,6 +324,7 @@ def test_without_hard_links_a_file_made_meanwhile_is_not_replaced(tmp_path, repo
     assert [p.name for p in mine.parent.iterdir()] == [mine.name]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows always has a rename that refuses to replace")
 def test_with_no_safe_way_to_place_a_file_nothing_is_published(tmp_path, repo, monkeypatch):
     import ctypes
     repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
