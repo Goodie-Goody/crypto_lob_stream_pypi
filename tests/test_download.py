@@ -637,3 +637,43 @@ def test_clear_cache_never_removes_staging_before_its_download_locks_it(tmp_path
     assert "error" not in wbox, wbox.get("error")
     assert "error" not in cbox and _day_file(root).exists()
 
+
+
+def test_staging_that_disappears_during_clear_cache_is_not_an_error(tmp_path, monkeypatch):
+    """A download finishing removes its staging while cleanup looks at it: gone is fine."""
+    import os
+    staging = tmp_path / "d" / ".download-abc123"
+    staging.mkdir(parents=True)
+    os.utime(staging, (1_000_000_000, 1_000_000_000))
+    real = dl._running
+
+    def finished_meanwhile(p):
+        shutil.rmtree(p)                                        # the download cleaned up just now
+        return real(p)
+    monkeypatch.setattr(dl, "_running", finished_meanwhile)
+    assert dl.clear_cache(tmp_path / "d") == []                 # nothing it removed, and no error
+
+
+def test_if_the_last_folder_lock_fails_the_download_error_comes_through(tmp_path, repo, monkeypatch):
+    """Removing staging at the end needs the folder lock; if that times out, the staging
+    lock is still let go and the download's own error is the one raised."""
+    from contextlib import contextmanager
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    pq.write_table(pa.Table.from_pylist([{"timestamp_ms": 666}]),
+                   repo.src / "v2" / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet")
+    real, calls = dl._folder_lock, []
+
+    @contextmanager
+    def times_out_at_the_end(root, *a, **k):
+        calls.append(root)
+        if len(calls) == 2:                                     # 1: making staging, 2: removing it
+            raise TimeoutError("folder locked by a long clear_cache()")
+        with real(root, *a, **k):
+            yield
+    monkeypatch.setattr(dl, "_folder_lock", times_out_at_the_end)
+    with pytest.raises(ValueError, match="checksum"):          # the download's error, not the timeout
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    left = list((tmp_path / "d").glob(".download-*"))
+    assert left and not any(dl._running(p) for p in left)      # left for cleanup, and not held
+    monkeypatch.setattr(dl, "_folder_lock", real)
+    assert dl.clear_cache(tmp_path / "d") == left
