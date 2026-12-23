@@ -25,8 +25,8 @@ jobs:
       - run: ruff check .              # lint: mistakes such as unused or shadowed names
       - run: pytest tests/ -v -W error::SyntaxWarning
 
-  # download() places files with calls that differ by system (os.rename on Windows, renameat2 on
-  # Linux, renamex_np on macOS). The job above only runs Linux, so run those tests on the others.
+  # The whole suite on Windows and macOS too (the job above is Linux): file placing differs by
+  # system (os.rename, renameat2, renamex_np), and so do signals, paths and open-file rules.
   other-systems:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -40,4 +40,4 @@ jobs:
           python-version: "3.12"
       - run: pip install --require-hashes -r .github/requirements/tests.txt -r .github/requirements/tests-windows.txt
       - run: pip install --no-deps --no-build-isolation -e .
-      - run: pytest tests/test_download.py -v -W error::SyntaxWarning
+      - run: pytest tests/ -v -W error::SyntaxWarning
