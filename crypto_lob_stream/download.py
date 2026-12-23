@@ -27,9 +27,10 @@ import io
 import os
 import shutil
 import tempfile
+import time
 import warnings
-from datetime import date, datetime, timedelta
-from pathlib import Path, PurePosixPath
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import pyarrow as pa
@@ -40,6 +41,8 @@ PREFIX = "v2"
 TABLES = ("depth", "snapshots", "trades", "checkpoints", "gaps", "connections",
           "funding", "funding_settlements", "open_interest", "liquidations")
 PER_EXCHANGE = {"connections"}          # stored under asset "ALL", not per coin
+RECORD = ".lob-downloads"                # in dest: every file download() put there, one per line
+STAGING_IDLE_S = 600                    # clear_cache() leaves staging touched more recently than this
 
 Day = Union[str, date]
 
@@ -60,7 +63,9 @@ def _root(dest) -> Path:
 
 
 def _day(d: Day) -> date:
-    if isinstance(d, datetime):         # a datetime is also a date: keep only the day
+    if isinstance(d, datetime):         # a datetime is also a date: keep only its UTC day
+        if d.utcoffset() is not None:
+            d = d.astimezone(timezone.utc)
         return d.date()
     if isinstance(d, date):
         return d
@@ -84,10 +89,9 @@ def _series(exchange: str, asset: str) -> Tuple[str, str]:
     except Exception as e:  # noqa: BLE001 - its own error type for an unknown exchange
         raise ValueError(f"unknown exchange {exchange!r}") from e
     name = asset if asset == "ALL" else ex.normalize_symbol(asset)
-    parts = PurePosixPath(name).parts
-    if not name or name.startswith("/") or "\\" in name or any(p in ("", ".", "..") for p in parts):
+    if not name or "\\" in name or any(p in ("", ".", "..") for p in name.split("/")):
         raise ValueError(f"not an asset name: {asset!r}")
-    return exchange, name
+    return exchange.lower(), name                       # folders are lower case, as the recorder writes
 
 
 def _fetch(repo: str, path: str, revision: str, staging: Path) -> Path:
@@ -117,9 +121,12 @@ def _manifest(repo: str, day: date, revision: str, staging: Path) -> Optional[Di
     rows = list(reader)
     sums = {}
     for i, r in enumerate(rows, 2):
-        if not r.get("path") or not r.get("sha256") or len(r["sha256"]) != 64:
+        sha = (r.get("sha256") or "").strip().lower()
+        if not r.get("path") or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
             raise ValueError(f"{name} line {i} is incomplete")
-        sums[r["path"]] = r["sha256"]
+        if sums.get(r["path"], sha) != sha:
+            raise ValueError(f"{name} names {r['path']} twice, with different checksums")
+        sums[r["path"]] = sha
     return sums
 
 
@@ -224,7 +231,14 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                 os.replace(got_path, out)
             else:
                 _place_new(got_path, out, want)
+            _remember(root, rel)
             checked.append(out)
+
+
+def _remember(root: Path, rel: str) -> None:
+    """Note a file download() placed, so clear_cache() deletes it and nothing else."""
+    with open(root / RECORD, "a", encoding="utf-8") as f:
+        f.write(rel + "\n")
 
 
 def _place_new(src: Path, out: Path, want: str) -> None:
@@ -318,13 +332,49 @@ def load(
 
 
 def clear_cache(dest: Union[str, Path, None] = None) -> List[Path]:
-    """Delete what download() put in the default folder (or ``dest``): its table folders
-    and any staging left by an interrupted download. Nothing else in the folder is
-    touched, so pointing it at the wrong folder can't empty it. Returns what was deleted."""
+    """Delete what download() put in the default folder (or ``dest``): the files it
+    placed there, as listed in its record, and staging left by an interrupted download.
+    Anything else, your own recordings in the same table folders included, is never
+    touched; neither is the staging of a download still running (touched in the last
+    ten minutes). Returns what was deleted."""
     root = _root(dest)
-    gone = []
-    for p in [root / t for t in TABLES] + sorted(root.glob(".download-*")):
-        if p.is_dir() and not p.is_symlink():
-            shutil.rmtree(p)
+    gone: List[Path] = []
+    record = root / RECORD
+    if record.is_file():
+        for rel in dict.fromkeys(record.read_text(encoding="utf-8").split()):
+            parts = rel.split("/")
+            if not parts or parts[0] not in TABLES or any(p in ("", ".", "..") for p in parts):
+                continue                                    # not a line download() wrote
+            p = root.joinpath(*parts)
+            if p.is_file() and not p.is_symlink():
+                p.unlink()
+                gone.append(p)
+                _prune(p.parent, root)
+        record.unlink()
+    now = time.time()
+    for p in sorted(root.glob(".download-*")):
+        if p.is_dir() and not p.is_symlink() and now - _newest(p) > STAGING_IDLE_S:
+            shutil.rmtree(p, ignore_errors=True)
             gone.append(p)
     return gone
+
+
+def _newest(folder: Path) -> float:
+    """The latest change anywhere in a folder (a running download keeps touching it)."""
+    times = [folder.stat().st_mtime]
+    for p in folder.rglob("*"):
+        try:
+            times.append(p.lstat().st_mtime)
+        except OSError:                                     # removed while looking
+            pass
+    return max(times)
+
+
+def _prune(folder: Path, root: Path) -> None:
+    """Remove folders left empty, up to (not including) ``root``."""
+    while folder != root and root in folder.parents:
+        try:
+            folder.rmdir()                                  # only if empty
+        except OSError:
+            return
+        folder = folder.parent

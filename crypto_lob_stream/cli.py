@@ -302,7 +302,7 @@ def main():
             root, files = _download(args.exchange, args.asset, args.start, args.end,
                                     [t.strip() for t in args.tables.split(",") if t.strip()], args.out,
                                     "Goooddy/crypto-lob-stream", "main", args.overwrite)
-        except (ValueError, FileExistsError) as e:
+        except (ValueError, OSError, ImportError) as e:   # OSError: drive and network errors too
             raise SystemExit(f"download: {e}") from None
         if not files:
             raise SystemExit(f"download: nothing published for {args.exchange} {args.asset} on those days")

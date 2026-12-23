@@ -51,7 +51,7 @@ def test_download_lays_files_out_like_the_recorder(tmp_path, repo):
     root = dl.download("binance", "BTCUSDT", "2026-12-01", "2026-12-02", tables=["trades"], dest=tmp_path / "d")
     assert sorted(p.name for p in (root / "trades" / "binance" / "BTCUSDT").iterdir()) == \
         ["2026-12-01.parquet", "2026-12-02.parquet"]
-    assert not (root / ".download").exists()
+    assert not list(root.glob(".download*"))
 
 
 def test_a_file_already_there_is_not_downloaded_again(tmp_path, repo):
@@ -174,7 +174,8 @@ def test_clear_cache_never_empties_a_folder_it_did_not_fill(tmp_path, repo):
     repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
     dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=mine)
     gone = dl.clear_cache(mine)
-    assert [p.name for p in gone] == ["trades"]
+    assert [p.name for p in gone] == ["2026-12-01.parquet"]
+    assert not (mine / "trades").exists()                         # emptied folders tidied away
     assert (mine / "paper.tex").read_text() == "keep me" and (mine / "notes").is_dir()
     with pytest.raises(ValueError, match="empty"):
         dl.clear_cache("")
@@ -334,3 +335,114 @@ def test_with_no_safe_way_to_place_a_file_nothing_is_published(tmp_path, repo, m
     with pytest.raises(OSError, match="overwrite=True"):
         dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
     assert list((tmp_path / "d" / "trades" / "binance" / "BTCUSDT").iterdir()) == []
+
+
+def test_clear_cache_keeps_your_own_files_inside_the_table_folders(tmp_path, repo):
+    mine = tmp_path / "lob_data"
+    own = mine / "trades" / "binance" / "BTCUSDT" / "2026-12-01-120000.parquet"   # a recorder flush file
+    own.parent.mkdir(parents=True)
+    own.write_bytes(b"my recording")
+    compacted = mine / "depth" / "binance" / "BTCUSDT" / "2026-11-30.parquet"     # compacted, same name style
+    compacted.parent.mkdir(parents=True)
+    compacted.write_bytes(b"my compacted day")
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=mine)
+    got = root / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet"
+    gone = dl.clear_cache(mine)
+    assert gone == [got] and not got.exists()
+    assert own.read_bytes() == b"my recording" and compacted.read_bytes() == b"my compacted day"
+    assert dl.clear_cache(mine) == []                     # nothing left of its own
+
+
+def test_clear_cache_leaves_a_download_that_is_still_running(tmp_path, repo, monkeypatch):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    repo("2026-12-02", "trades", [{"timestamp_ms": 2}])
+    real = dl._fetch
+    cleared = []
+
+    def fetch(repo_id, path, revision, staging):
+        if path.endswith(".parquet") and not cleared:
+            cleared.extend(dl.clear_cache(tmp_path / "d"))   # someone clears mid-download
+            cleared.append(None)
+        return real(repo_id, path, revision, staging)
+
+    monkeypatch.setattr(dl, "_fetch", fetch)
+    t = dl.load("trades", "binance", "BTCUSDT", "2026-12-01", "2026-12-02", dest=tmp_path / "d")
+    assert t.num_rows == 2
+    assert cleared == [None]                                # the running staging was left alone
+
+
+def test_clear_cache_removes_staging_left_by_a_killed_download(tmp_path):
+    import os
+    left = tmp_path / "d" / ".download-abc123" / "v2" / "trades"
+    left.mkdir(parents=True)
+    (left / "x.parquet").write_bytes(b"x")
+    old = 1_000_000_000
+    for p in [left / "x.parquet", left, left.parent, left.parent.parent]:
+        os.utime(p, (old, old))
+    assert dl.clear_cache(tmp_path / "d") == [tmp_path / "d" / ".download-abc123"]
+
+
+def test_a_time_with_a_zone_counts_as_its_utc_day(tmp_path, repo):
+    from datetime import datetime, timedelta, timezone
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    repo("2026-12-02", "trades", [{"timestamp_ms": 2}])
+    plus2 = timezone(timedelta(hours=2))
+    t = dl.load("trades", "binance", "BTCUSDT", datetime(2026, 12, 2, 0, 30, tzinfo=plus2), dest=tmp_path / "d")
+    assert t.column("timestamp_ms").to_pylist() == [1]       # 1 Dec 22:30 UTC
+
+
+def test_exchange_names_in_capitals_find_the_data(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}], ex="okx", asset="BTC-USDT")
+    t = dl.load("trades", "OKX", "BTCUSDT", "2026-12-01", dest=tmp_path / "d")
+    assert t.num_rows == 1
+    assert (tmp_path / "d" / "trades" / "okx" / "BTC-USDT" / "2026-12-01.parquet").exists()
+
+
+@pytest.mark.parametrize("asset", [".", "BTC//USD", "BTC/./USD"])
+def test_asset_names_with_empty_or_dot_parts_are_refused(tmp_path, repo, asset):
+    with pytest.raises(ValueError, match="not an asset"):
+        dl.download("kraken", asset, "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+
+
+def test_a_manifest_checksum_in_capitals_is_accepted(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    man = repo.src / "v2" / "manifests" / "2026-12-01.csv"
+    head, row = man.read_text().splitlines()
+    path, size, rows, sha = row.split(",")
+    man.write_text(f"{head}\n{path},{size},{rows},{sha.upper()}\n")
+    assert dl.load("trades", "binance", "BTCUSDT", "2026-12-01", dest=tmp_path / "d").num_rows == 1
+
+
+@pytest.mark.parametrize("sha", ["z" * 64, "a" * 63])
+def test_a_checksum_that_is_not_hex_is_a_broken_manifest(tmp_path, repo, sha):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    man = repo.src / "v2" / "manifests" / "2026-12-01.csv"
+    head, row = man.read_text().splitlines()
+    path, size, rows, _ = row.split(",")
+    man.write_text(f"{head}\n{path},{size},{rows},{sha}\n")
+    with pytest.raises(ValueError, match="incomplete"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+
+
+def test_a_manifest_naming_one_file_twice_differently_is_broken(tmp_path, repo):
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    man = repo.src / "v2" / "manifests" / "2026-12-01.csv"
+    head, row = man.read_text().splitlines()
+    path, size, rows, _ = row.split(",")
+    man.write_text(f"{head}\n{row}\n{path},{size},{rows},{'0' * 64}\n")
+    with pytest.raises(ValueError, match="twice"):
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+
+
+def test_the_command_line_reports_drive_and_network_errors_plainly(tmp_path, repo, monkeypatch):
+    from crypto_lob_stream import cli
+
+    def fetch(repo_id, path, revision, staging):
+        raise ConnectionError("network is down")
+
+    monkeypatch.setattr(dl, "_fetch", fetch)
+    monkeypatch.setattr(sys, "argv", ["crypto-lob-stream", "download", "--exchange", "binance", "--asset",
+                                      "BTCUSDT", "--start", "2026-12-01", "--out", str(tmp_path / "d")])
+    with pytest.raises(SystemExit, match="download: network is down"):
+        cli.main()
