@@ -29,6 +29,11 @@ jobs:
   # system (os.rename, renameat2, renamex_np), and so do signals, paths and open-file rules.
   other-systems:
     runs-on: ${{ matrix.os }}
+    # GitHub often has no Mac free ("not acquired ... capacity constraints"), so a macOS job
+    # that fails or never starts doesn't turn the run red. It still shows red on its own,
+    # and macos-weekly.yml tests macOS every week regardless.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
