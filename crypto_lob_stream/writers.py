@@ -114,6 +114,19 @@ def _set_aside(bad, output_dir, prefix, exchange, asset, ts_str):
                  f"set aside in {side}")
 
 
+def _take_lock(lock, tries=200):
+    """Create the lock file, or raise FileExistsError if another writer holds it. Windows
+    says 'permission denied' while another writer's lock is still being deleted: that
+    one is waited for (up to about a second), not taken for a failed write."""
+    for _ in range(tries):
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
+            return
+        except PermissionError:
+            time.sleep(0.005)
+    os.close(os.open(lock, os.O_CREAT | os.O_EXCL))           # still refused: let its error through
+
+
 def _publish(tmp, path):
     """Give the finished file its name, or the next free one. Returns the name used."""
     wanted, n = path, 0
@@ -125,7 +138,7 @@ def _publish(tmp, path):
                 raise
             except OSError:                 # no hard links on this disk: one writer at a time per name
                 lock = path.with_name(f".{path.name}.lock")
-                os.close(os.open(lock, os.O_CREAT | os.O_EXCL))     # also FileExistsError if taken
+                _take_lock(lock)                                  # FileExistsError if taken
                 try:
                     if path.exists():
                         raise FileExistsError(path)
