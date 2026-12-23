@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **Pull requests:** a required check (`PR description`) makes every pull request follow the template: 'What and why' filled in, and each checklist box ticked or marked 'n/a' with a reason. Dependabot's are exempt.
 - **New: `check_books()` and `crypto-lob-stream check-books`** rebuild the book at every checkpoint and compare it with the checkpoint: best prices, how many of the top levels agree, crossed books. One row per checkpoint, a summary, and an optional CSV. See [Checking a book against checkpoints](ORDER_BOOKS.md#checking-a-book-against-checkpoints).
 - `reconstruct()` can rebuild the book as it was at a given time (`until_ms`), and on Binance up to a given update id (`until_id`). The book says which snapshot it started from (`book.snapshot_ms`). The time is cut where the updates, in the order received, first pass it, so a clock set back can't let a later update in; on Binance the cut is by id alone. Binance and Kraken snapshots are chosen by the exchange's own ids, which never go back. Files wholly after the cut are not read.
 
