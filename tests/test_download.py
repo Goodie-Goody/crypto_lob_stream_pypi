@@ -616,13 +616,20 @@ def test_clear_cache_never_removes_staging_before_its_download_locks_it(tmp_path
         go.wait(10)
         return d
     monkeypatch.setattr(dl.tempfile, "mkdtemp", mkdtemp_then_pause)
+    cleaned, real_place = threading.Event(), dl._place_new
+
+    def place_after_cleanup(*a):                                # cleanup runs before the file is placed,
+        assert cleaned.wait(10)                                 # so it can only have seen the staging
+        return real_place(*a)
+    monkeypatch.setattr(dl, "_place_new", place_after_cleanup)
     worker, wbox = _in_thread(dl.download, "binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=root)
     assert made.wait(10)
     cleaner, cbox = _in_thread(dl.clear_cache, root)
     cleaner.join(0.5)
     go.set()
-    worker.join(10)
     cleaner.join(10)
+    cleaned.set()
+    worker.join(10)
     assert "error" not in wbox, wbox.get("error")
     assert "error" not in cbox and _day_file(root).exists()
 
