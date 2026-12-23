@@ -492,23 +492,6 @@ def test_a_download_whose_record_cannot_be_written_places_nothing(tmp_path, repo
     assert dl.clear_cache(root) == [_day_file(root)]           # the retry is tracked
 
 
-def test_a_download_during_clear_cache_stays_tracked(tmp_path, repo, monkeypatch):
-    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
-    repo("2026-12-01", "trades", [{"timestamp_ms": 2}], asset="ETHUSDT")
-    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
-    real, done = dl._sha, []
-
-    def sha_then_another_download(path):
-        if not done:
-            done.append(True)                                   # another download, mid-clear
-            dl.download("binance", "ETHUSDT", "2026-12-01", tables=["trades"], dest=root)
-        return real(path)
-    monkeypatch.setattr(dl, "_sha", sha_then_another_download)
-    assert dl.clear_cache(root) == [_day_file(root)]
-    monkeypatch.setattr(dl, "_sha", real)
-    assert dl.clear_cache(root) == [_day_file(root, "ETHUSDT")]
-
-
 def test_clear_cache_leaves_a_running_download_however_long_it_is_quiet(tmp_path, repo, monkeypatch):
     import os
     repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
@@ -538,42 +521,108 @@ def test_clear_cache_says_so_when_it_cannot_remove_staging(tmp_path, monkeypatch
         dl.clear_cache(tmp_path / "d")
 
 
-def test_clear_cache_at_the_start_of_a_download_leaves_its_staging(tmp_path, repo, monkeypatch):
-    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
-    real, cleared = dl._try_lock, []
-
-    def clear_before_locking(f):                               # between making staging and locking it
-        if not cleared:
-            cleared.append(dl.clear_cache(tmp_path / "d"))
-        return real(f)
-    monkeypatch.setattr(dl, "_try_lock", clear_before_locking)
-    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
-    assert cleared == [[]] and _day_file(root).exists()
-
-
-def test_a_download_that_marks_its_file_while_clear_cache_starts_stays_tracked(tmp_path, repo, monkeypatch):
+def _in_thread(fn, *a, **k):
+    """Run fn in a thread; returns (thread, box) where box holds its result or error."""
     import threading
+    box = {}
+
+    def run():
+        try:
+            box["result"] = fn(*a, **k)
+        except BaseException as e:                              # noqa: BLE001 - reported by the test
+            box["error"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, box
+
+
+def _untracked(root):
+    """Downloaded-looking files with no mark: what clear_cache() could never find."""
+    marks = root / ".lob-downloads"
+    return [p for p in (root / "trades").rglob("*.parquet")
+            if not (marks / (p.relative_to(root).as_posix() + ".sha256")).exists()]
+
+
+def test_a_download_during_clear_cache_stays_tracked(tmp_path, repo, monkeypatch):
     repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
     repo("2026-12-01", "trades", [{"timestamp_ms": 2}], asset="ETHUSDT")
-    root = tmp_path / "d"
-    dl.download("binance", "ETHUSDT", "2026-12-01", tables=["trades"], dest=root)      # an earlier download
-    marked, go, real_place, real_marks = threading.Event(), threading.Event(), dl._place_new, dl._marks_now
+    root = dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=tmp_path / "d")
+    real, workers = dl._sha, []
 
-    def place_later(*a):                                       # marked, not yet placed
-        marked.set()
-        go.wait(10)
-        return real_place(*a)
-    monkeypatch.setattr(dl, "_place_new", place_later)
-    worker = threading.Thread(target=dl.download, args=("binance", "BTCUSDT", "2026-12-01"),
-                              kwargs={"tables": ["trades"], "dest": root})
-
-    def marks_with_a_download_starting(folder):                # it starts as cleanup begins
-        worker.start()
-        assert marked.wait(10)
-        return real_marks(folder)
-    monkeypatch.setattr(dl, "_marks_now", marks_with_a_download_starting)
+    def sha_while_another_download_starts(path):
+        if not workers:
+            workers.append(_in_thread(dl.download, "binance", "ETHUSDT", "2026-12-01", tables=["trades"], dest=root))
+        return real(path)
+    monkeypatch.setattr(dl, "_sha", sha_while_another_download_starts)
+    assert dl.clear_cache(root) == [_day_file(root)]
+    (t, box), = workers
+    t.join(10)
+    assert "error" not in box and _untracked(root) == []
+    monkeypatch.setattr(dl, "_sha", real)
     assert dl.clear_cache(root) == [_day_file(root, "ETHUSDT")]
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_clear_cache_waits_for_a_download_paused_after_marking(tmp_path, repo, monkeypatch, overwrite):
+    import threading
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    root = tmp_path / "d"
+    if overwrite:                                               # an older file is there, and tracked
+        dl.download("binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=root)
+        pq.write_table(pa.Table.from_pylist([{"timestamp_ms": 9}]),
+                       repo.src / "v2" / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet")
+        man = repo.src / "v2" / "manifests" / "2026-12-01.csv"
+        f = repo.src / "v2" / "trades" / "binance" / "BTCUSDT" / "2026-12-01.parquet"
+        man.write_text("path,bytes,rows,sha256\n"
+                       f"v2/trades/binance/BTCUSDT/2026-12-01.parquet,{f.stat().st_size},1,"
+                       f"{hashlib.sha256(f.read_bytes()).hexdigest()}\n")
+    marked, go = threading.Event(), threading.Event()
+    real_replace, real_place = dl.os.replace, dl._place_new
+
+    def paused(fn):
+        def wrapper(*a, **k):
+            if ".download-" in str(a[0]):
+                marked.set()
+                go.wait(10)
+            return fn(*a, **k)
+        return wrapper
+    monkeypatch.setattr(dl.os, "replace", paused(real_replace))
+    monkeypatch.setattr(dl, "_place_new", paused(real_place))
+    worker, wbox = _in_thread(dl.download, "binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=root,
+                              overwrite=overwrite)
+    assert marked.wait(10)                                      # marked, not yet placed
+    cleaner, cbox = _in_thread(dl.clear_cache, root)
+    cleaner.join(0.5)
     go.set()
     worker.join(10)
-    monkeypatch.setattr(dl, "_marks_now", real_marks)
-    assert dl.clear_cache(root) == [_day_file(root)]           # its mark survived: still tracked
+    cleaner.join(10)
+    assert "error" not in wbox and "error" not in cbox
+    assert _untracked(root) == []                               # whatever the order, never an untracked file
+
+
+def test_clear_cache_never_removes_staging_before_its_download_locks_it(tmp_path, repo, monkeypatch):
+    import os
+    import threading
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    root = tmp_path / "d"
+    root.mkdir()
+    made, go = threading.Event(), threading.Event()
+    real_mkdtemp = dl.tempfile.mkdtemp
+
+    def mkdtemp_then_pause(*a, **k):                            # staging made, lock not yet taken
+        d = real_mkdtemp(*a, **k)
+        os.utime(d, (1_000_000_000, 1_000_000_000))            # as if the pause lasted for hours
+        made.set()
+        go.wait(10)
+        return d
+    monkeypatch.setattr(dl.tempfile, "mkdtemp", mkdtemp_then_pause)
+    worker, wbox = _in_thread(dl.download, "binance", "BTCUSDT", "2026-12-01", tables=["trades"], dest=root)
+    assert made.wait(10)
+    cleaner, cbox = _in_thread(dl.clear_cache, root)
+    cleaner.join(0.5)
+    go.set()
+    worker.join(10)
+    cleaner.join(10)
+    assert "error" not in wbox, wbox.get("error")
+    assert "error" not in cbox and _day_file(root).exists()
+

@@ -28,6 +28,7 @@ import os
 import shutil
 import tempfile
 import time
+from contextlib import contextmanager
 import warnings
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -43,7 +44,7 @@ TABLES = ("depth", "snapshots", "trades", "checkpoints", "gaps", "connections",
 PER_EXCHANGE = {"connections"}          # stored under asset "ALL", not per coin
 MARKS = ".lob-downloads"                # in dest: one small file per downloaded file, holding its checksum
 LOCK = ".lock"                          # in each staging folder, locked while its download runs
-STARTING_S = 60                         # a staging folder this new may not be locked yet: left alone
+FOLDER_LOCK = ".lob-downloads.lock"     # in dest: downloads and clear_cache() take turns on it
 
 Day = Union[str, date]
 
@@ -185,12 +186,17 @@ def _download(exchange, asset, start, end, tables, dest, repo, revision, overwri
     days = _days(start, end)
     root = _root(dest)
     root.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".download-", dir=root))   # this call's own
-    lock = open(staging / LOCK, "a+b")
+    with _folder_lock(root):                                    # cleanup never sees it unlocked
+        staging = Path(tempfile.mkdtemp(prefix=".download-", dir=root))   # this call's own
+        try:
+            lock = open(staging / LOCK, "a+b")
+            if not _try_lock(lock):                             # pragma: no cover - just made it
+                raise OSError(f"could not lock {staging}")
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
     missing_days, missing_files, checked = [], [], []
     try:
-        if not _try_lock(lock):                                 # pragma: no cover - just made it
-            raise OSError(f"could not lock {staging}")
         _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                        missing_days, missing_files, checked, overwrite)
     finally:
@@ -232,19 +238,46 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
                 got_path.unlink(missing_ok=True)
                 raise ValueError(f"{rel}: checksum {got} does not match the manifest's {want}")
             out.parent.mkdir(parents=True, exist_ok=True)
-            mark = _mark(root, rel, want)                       # before placing: no untracked file
-            try:
-                if overwrite:
-                    os.replace(got_path, out)
-                    placed = True
-                else:
-                    placed = _place_new(got_path, out, want)
-            except BaseException:
-                mark.unlink(missing_ok=True)
-                raise
-            if not placed:                                      # an identical file got there first: not ours
-                mark.unlink(missing_ok=True)
+            with _folder_lock(root):                            # mark and place as one step for clear_cache()
+                mark = _mark(root, rel, want)                   # before placing: no untracked file
+                try:
+                    if overwrite:
+                        os.replace(got_path, out)
+                        placed = True
+                    else:
+                        placed = _place_new(got_path, out, want)
+                except BaseException:
+                    mark.unlink(missing_ok=True)
+                    raise
+                if not placed:                                  # an identical file got there first: not ours
+                    mark.unlink(missing_ok=True)
             checked.append(out)
+
+
+@contextmanager
+def _folder_lock(root: Path, wait_s: float = 600):
+    """Hold the folder's lock: downloads take it only while they make staging or mark and
+    place a file, clear_cache() for its whole run, so neither sees the other half done."""
+    f = open(root / FOLDER_LOCK, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            deadline = time.monotonic() + wait_s
+            while True:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"{root} is locked by another download or clear_cache()") from None
+                    time.sleep(0.05)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        f.close()                                               # unlocks it too
 
 
 def _mark(root: Path, rel: str, sha: str) -> Path:
@@ -385,15 +418,20 @@ def clear_cache(dest: Union[str, Path, None] = None) -> List[Path]:
     there, as long as it is still the file it placed (same checksum), and staging left
     by an interrupted download. Anything else, your own recordings in the same table
     folders included, is never touched; neither is anything reached through a symbolic
-    link, nor the staging of a download still running. Returns what was deleted; a
-    folder that can't be removed raises."""
+    link, nor the staging of a download still running. Downloads into the folder wait
+    while it runs. Returns what was deleted; a folder that can't be removed raises."""
     root = _root(dest)
+    if not root.is_dir():
+        return []
+    with _folder_lock(root):
+        return _clear(root)
+
+
+def _clear(root: Path) -> List[Path]:
     gone: List[Path] = []
     marks = root / MARKS
     if marks.is_dir() and not marks.is_symlink():
-        listed = _marks_now(marks)                              # first, so a download marking later isn't in it,
-        running = any(_busy(p) for p in root.glob(".download-*") if p.is_dir())   # and one marking earlier is busy
-        for mark in listed:
+        for mark in _marks_now(marks):
             if _through_link(marks, mark):
                 continue
             rel = mark.relative_to(marks).as_posix()[: -len(".sha256")]
@@ -404,18 +442,14 @@ def clear_cache(dest: Union[str, Path, None] = None) -> List[Path]:
             if _through_link(root, p):
                 mark.unlink()                                   # never follow it, and stop tracking it
                 continue
-            if not p.exists():
-                if not running:                                 # a running download may place it yet
-                    mark.unlink()
-                continue
             if p.is_file() and _sha(p) == mark.read_text(encoding="ascii").strip():
                 p.unlink()
                 gone.append(p)
                 _prune(p.parent, root)
-            mark.unlink()                                       # deleted, or no longer the file we placed
+            mark.unlink()                    # deleted, gone already, or no longer the file we placed
             _prune(mark.parent, root)
     for p in sorted(root.glob(".download-*")):
-        if p.is_dir() and not p.is_symlink() and not _busy(p):
+        if p.is_dir() and not p.is_symlink() and not _running(p):
             shutil.rmtree(p)                                    # an error here is raised, not hidden
             gone.append(p)
     return gone
@@ -423,17 +457,6 @@ def clear_cache(dest: Union[str, Path, None] = None) -> List[Path]:
 
 def _marks_now(marks: Path) -> List[Path]:
     return sorted(marks.rglob("*.sha256"))
-
-
-def _busy(staging: Path) -> bool:
-    """Whether a download may be using this staging folder: it holds the lock, or the
-    folder is so new that its download may not have taken the lock yet."""
-    try:
-        if time.time() - staging.stat().st_mtime < STARTING_S:
-            return True
-    except FileNotFoundError:
-        return False
-    return _running(staging)
 
 
 def _through_link(root: Path, p: Path) -> bool:
