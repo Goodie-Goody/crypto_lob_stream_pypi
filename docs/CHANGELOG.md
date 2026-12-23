@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **CI:** macOS jobs that GitHub cancelled for want of a Mac are re-run early each morning for up to 7 days, so their pull requests get a real result. Jobs that ran and failed are never re-run.
 - **Windows:** `features`, `export` and `all` now install `tzdata` there, since Windows has no time zone files: before, every features month failed on Windows with "No time zone found with key UTC". On a disk without hard links, a writer that finds another's lock file still being deleted waits for it instead of failing the write. The whole test suite now runs on Windows and macOS as well as Linux.
 - **Pull requests:** a required check (`PR description`) makes every pull request follow the template: 'What and why' filled in, and each checklist box ticked or marked 'n/a' with a reason. Dependabot's are exempt.
 - **New: `check_books()` and `crypto-lob-stream check-books`** rebuild the book at every checkpoint and compare it with the checkpoint: best prices, how many of the top levels agree, crossed books. One row per checkpoint, a summary, and an optional CSV. See [Checking a book against checkpoints](ORDER_BOOKS.md#checking-a-book-against-checkpoints).
