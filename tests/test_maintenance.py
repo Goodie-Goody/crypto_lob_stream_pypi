@@ -44,6 +44,7 @@ def test_each_feed():
     assert CoinbaseExchange().maintenance_url == ""
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="no way to change the zone of a running Python on Windows")
 def test_a_time_without_a_zone_is_utc(monkeypatch):
     from crypto_lob_stream.exchanges import _iso_ms
     monkeypatch.setenv("TZ", "JST-9")          # nine hours ahead, needs no time zone files
