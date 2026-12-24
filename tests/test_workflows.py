@@ -13,6 +13,18 @@ def _write(perms):
     return [k for k, v in (perms or {}).items() if v == "write"] if isinstance(perms, dict) else []
 
 
+def _can_write_repo(perms):
+    w = _write(perms)
+    return "contents" in w or "all" in w                     # write-all includes the repository
+
+
+@pytest.mark.parametrize("perms,can", [({"contents": "write"}, True), ("write-all", True),
+                                       ({"contents": "read", "actions": "write"}, False), ("read-all", False),
+                                       ({}, False), (None, False)])
+def test_repository_write_is_seen_however_it_is_written(perms, can):
+    assert _can_write_repo(perms) is can
+
+
 @pytest.mark.parametrize("wf", WORKFLOWS, ids=lambda p: p.name)
 def test_no_workflow_gives_write_access_to_all_its_jobs(wf):
     assert _write(yaml.safe_load(wf.read_text()).get("permissions")) == []
@@ -22,6 +34,6 @@ def test_no_workflow_gives_write_access_to_all_its_jobs(wf):
 def test_a_job_that_can_write_the_repo_runs_no_code_of_ours(wf):
     """contents: write only in a job that neither checks the repo out nor runs commands."""
     for name, job in yaml.safe_load(wf.read_text())["jobs"].items():
-        if "contents" in _write(job.get("permissions")):
+        if _can_write_repo(job.get("permissions")):
             steps = job.get("steps", [])
             assert not any("run" in s or "actions/checkout" in s.get("uses", "") for s in steps), (wf.name, name)
