@@ -161,11 +161,13 @@ def test_chained_replay_goes_a_file_at_a_time(tmp_path, monkeypatch):
         _write(tmp_path, "depth", ex, a, f"2026-06-01-00{minute}00", rows, DEPTH_SCHEMA)
     events = []
     real_apply, real_read = BookReconstructor.apply_diffs, rc.pq.read_table
-    monkeypatch.setattr(BookReconstructor, "apply_diffs", lambda self, rows: (events.append("apply"), real_apply(self, rows))[1])
+    monkeypatch.setattr(BookReconstructor, "apply_diffs",
+                        lambda self, rows, **k: (events.append("apply"), real_apply(self, rows, **k))[1])
     monkeypatch.setattr(rc.pq, "read_table", lambda p, *x, **k: (events.append("read" if "depth" in Path(p).parts else "snap"),
                                                                   real_read(p, *x, **k))[1])
     reconstruct(str(tmp_path), ex, a)
     depth = [e for e in events if e != "snap"]
+    depth = [e for i, e in enumerate(depth) if i == 0 or e != depth[i - 1]]    # a file can take more than one apply
     assert depth[:4] == ["read", "apply", "read", "apply"]   # each file applied before the next is read
 
 
