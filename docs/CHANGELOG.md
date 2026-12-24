@@ -1,6 +1,6 @@
 # What changed in each version
 
-[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+[Back to the README](https://github.com/Goodie-Goody/crypto-lob-stream#readme)
 
 ## Unreleased
 
@@ -74,7 +74,7 @@
 - **New: `maintenance_interval` saves the maintenance that Kraken and OKX announce**, to a new `maintenance` table, so that a quiet period can be told apart from a missed one. One row when a notice appears and one each time it changes. Off by default. See [maintenance](SCHEMAS.md#maintenance-opt-in-from-0140).
 - **Times without a time zone are read as UTC**, never as the computer's local time (Kraken and Coinbase message times, and maintenance times).
 - **Local files appear only once complete.** A copy job can no longer pick up half a file, and two recorders writing the same name at the same moment can no longer replace each other's file. File names are unchanged.
-- **Google Cloud output (`output="gcs"`) will be removed in 1.0**, and now shows a warning. It still works. Save locally and [copy the files up](FILES.md#copying-files-to-the-cloud) instead. If you need it, please say so on [#35](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/issues/35).
+- **Google Cloud output (`output="gcs"`) will be removed in 1.0**, and now shows a warning. It still works. Save locally and [copy the files up](FILES.md#copying-files-to-the-cloud) instead. If you need it, please say so on [#35](https://github.com/Goodie-Goody/crypto-lob-stream/issues/35).
 
 ## 0.13.0
 
@@ -107,7 +107,7 @@
 - **Funding, open-interest and liquidation columns** for perpetuals.
 - **`export`** covers the same exchanges.
 - **Fixed:** `features --out` and `manifest --out` were refused on Python 3.10 and 3.11. Options of the main command can no longer be shortened (write `--output-dir` in full).
-- **Order-book OFI, depth per side, trading cost, effective spread and more** on every exchange (see [Features](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FEATURES.md)). MAIC's own columns are unchanged and still come first.
+- **Order-book OFI, depth per side, trading cost, effective spread and more** on every exchange (see [Features](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/FEATURES.md)). MAIC's own columns are unchanged and still come first.
 
 ## 0.11.0
 

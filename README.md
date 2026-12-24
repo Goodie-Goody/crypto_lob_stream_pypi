@@ -4,12 +4,12 @@
 [![Python](https://img.shields.io/pypi/pyversions/crypto-lob-stream)](https://pypi.org/project/crypto-lob-stream/)
 [![Downloads](https://static.pepy.tech/badge/crypto-lob-stream)](https://pepy.tech/projects/crypto-lob-stream)
 [![Downloads per month](https://img.shields.io/pypi/dm/crypto-lob-stream)](https://pypistats.org/packages/crypto-lob-stream)
-[![Tests](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/actions/workflows/test.yml/badge.svg)](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/actions/workflows/test.yml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Goodie-Goody/crypto_lob_stream_pypi/badge)](https://scorecard.dev/viewer/?uri=github.com/Goodie-Goody/crypto_lob_stream_pypi)
+[![Tests](https://github.com/Goodie-Goody/crypto-lob-stream/actions/workflows/test.yml/badge.svg)](https://github.com/Goodie-Goody/crypto-lob-stream/actions/workflows/test.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Goodie-Goody/crypto-lob-stream/badge)](https://scorecard.dev/viewer/?uri=github.com/Goodie-Goody/crypto-lob-stream)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18441/badge)](https://www.bestpractices.dev/projects/18441)
 [![License: MIT](https://img.shields.io/pypi/l/crypto-lob-stream)](LICENSE)
 [![Dataset on Hugging Face](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fhuggingface.co%2Fapi%2Fdatasets%2FGoooddy%2Fcrypto-lob-stream&query=%24.downloads&label=dataset%20downloads%20%2830%20days%29&logo=huggingface&color=yellow)](https://huggingface.co/datasets/Goooddy/crypto-lob-stream)
-[![GitHub stars](https://img.shields.io/github/stars/Goodie-Goody/crypto_lob_stream_pypi?style=flat)](https://github.com/Goodie-Goody/crypto_lob_stream_pypi)
+[![GitHub stars](https://img.shields.io/github/stars/Goodie-Goody/crypto-lob-stream?style=flat)](https://github.com/Goodie-Goody/crypto-lob-stream)
 
 Record the order books, trades and futures data of major crypto exchanges to Parquet, then turn them into research-ready features. One command, no API keys, eight feeds.
 
@@ -62,7 +62,7 @@ LOBStreamer(
 ).run()
 ```
 
-You can also [run your own code on every trade, update or gap](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/PARAMETERS.md#real-time-callbacks) as it arrives. Only `assets` and `exchange` are needed to start; here is [every parameter and its default](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/PARAMETERS.md).
+You can also [run your own code on every trade, update or gap](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/PARAMETERS.md#real-time-callbacks) as it arrives. Only `assets` and `exchange` are needed to start; here is [every parameter and its default](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/PARAMETERS.md).
 
 ## Supported exchanges & features
 
@@ -98,7 +98,7 @@ lob_data/{table}/{exchange}/{asset}/YYYY-MM-DD-HHMMSS.parquet
 | `checksums` | a checksum mismatch (Kraken) |
 | `book_ticker`, `raw` | opt-in: best bid and offer (Binance); every message as received |
 
-`timestamp_ms` is always your receive time, so it is safe to sort and join on. `exchange_ts` is the exchange's own time, and stays empty when the exchange sent none. Here is [every column explained](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/SCHEMAS.md), and how to [merge the small files, list what you have, or copy files to the cloud](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FILES.md).
+`timestamp_ms` is always your receive time, so it is safe to sort and join on. `exchange_ts` is the exchange's own time, and stays empty when the exchange sent none. Here is [every column explained](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/SCHEMAS.md), and how to [merge the small files, list what you have, or copy files to the cloud](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/FILES.md).
 
 ## Using the published data
 
@@ -121,7 +121,7 @@ crypto-lob-stream features --src ./lob_data --out ./work \
     --series binance.BTCUSDT kraken.BTCUSD --start 2026-12-13 --end 2026-12-15
 ```
 
-One row per minute, with the same columns on every exchange and for any coin, and a quality flag for every minute. Perpetuals add funding, open interest and liquidations, and `--events` labels liquidity-stress events. Here is [how to use it, and every column](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/FEATURES.md).
+One row per minute, with the same columns on every exchange and for any coin, and a quality flag for every minute. Perpetuals add funding, open interest and liquidations, and `--events` labels liquidity-stress events. Here is [how to use it, and every column](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/FEATURES.md).
 
 ## LOB reconstruction
 
@@ -134,11 +134,11 @@ book = reconstruct("./lob_data", exchange="kraken", asset="BTC/USD")
 bids, asks = book.top(n=10)   # best 10 levels per side
 ```
 
-Don't replay `depth` by hand without reading about [ghost levels](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/ORDER_BOOKS.md#the-ghost-level-problem) first. Exchanges don't announce levels that drift out of range, so a simple replay slowly fills with orders that no longer exist. `reconstruct()` removes them.
+Don't replay `depth` by hand without reading about [ghost levels](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/ORDER_BOOKS.md#the-ghost-level-problem) first. Exchanges don't announce levels that drift out of range, so a simple replay slowly fills with orders that no longer exist. `reconstruct()` removes them.
 
 ## Data integrity
 
-Gap detection is on by default, and Kraken's checksums can be verified with `verify_checksums=True`. `audit_coverage()` checks files you already have. Here is [how each check works](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/DATA_QUALITY.md).
+Gap detection is on by default, and Kraken's checksums can be verified with `verify_checksums=True`. `audit_coverage()` checks files you already have. Here is [how each check works](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/DATA_QUALITY.md).
 
 ## Known limitations
 
@@ -147,7 +147,7 @@ Gap detection is on by default, and Kraken's checksums can be verified with `ver
 - OKX funding has no mark price, and Binance open interest has no USD value.
 - Only perpetual futures are covered, not dated ones.
 
-The [full list, notes for files from old versions, and the roadmap](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/LIMITATIONS.md) are in the docs. Every release is in the [changelog](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/docs/CHANGELOG.md).
+The [full list, notes for files from old versions, and the roadmap](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/LIMITATIONS.md) are in the docs. Every release is in the [changelog](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/docs/CHANGELOG.md).
 
 ## Why this exists
 
@@ -161,13 +161,13 @@ As a contribution back to the community, the order book, trade, and futures data
 
 ## Citing
 
-If you use this package in research, please cite it: GitHub's "Cite this repository" button uses [`CITATION.cff`](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/CITATION.cff). The raw dataset has its own DOI, [10.57967/hf/12530](https://doi.org/10.57967/hf/12530).
+If you use this package in research, please cite it: GitHub's "Cite this repository" button uses [`CITATION.cff`](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/CITATION.cff). The raw dataset has its own DOI, [10.57967/hf/12530](https://doi.org/10.57967/hf/12530).
 
 ## Contributing
 
 Issues and pull requests are welcome. Adding an exchange means writing one adapter class against the `Exchange` interface in `exchanges.py`, with tests; the existing adapters are worked examples.
 
-See [CONTRIBUTING.md](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/blob/main/CONTRIBUTING.md) for how to report a bug, make a change, and what a change needs.
+See [CONTRIBUTING.md](https://github.com/Goodie-Goody/crypto-lob-stream/blob/main/CONTRIBUTING.md) for how to report a bug, make a change, and what a change needs.
 
 ## License
 

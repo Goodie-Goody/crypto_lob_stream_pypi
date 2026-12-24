@@ -4,7 +4,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a bug or asking for something
 
-Open an [issue](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/issues/new/choose) using the bug or idea form.
+Open an [issue](https://github.com/Goodie-Goody/crypto-lob-stream/issues/new/choose) using the bug or idea form.
 For a bug, say which version, exchange and asset, what you expected and what happened. You'll get a reply within 7 days.
 
 Security problems go privately instead: see [SECURITY.md](SECURITY.md).

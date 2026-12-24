@@ -1,6 +1,6 @@
 # Files on disk
 
-[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+[Back to the README](https://github.com/Goodie-Goody/crypto-lob-stream#readme)
 
 ## Output structure
 
@@ -76,7 +76,7 @@ Record to local disk, and copy the folder up on a timer. The recording then neve
 
 ## Streaming to Google Cloud Storage
 
-**This will be removed in 1.0.** Use the way above instead: direct upload has [known problems after a failed upload](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/issues/35). If you need it, please say so there.
+**This will be removed in 1.0.** Use the way above instead: direct upload has [known problems after a failed upload](https://github.com/Goodie-Goody/crypto-lob-stream/issues/35). If you need it, please say so there.
 
 ```bash
 pip install crypto-lob-stream[gcs]

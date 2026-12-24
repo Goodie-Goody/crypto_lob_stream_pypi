@@ -1,6 +1,6 @@
 # Features and stress events
 
-[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+[Back to the README](https://github.com/Goodie-Goody/crypto-lob-stream#readme)
 
 From 0.11.0 the package builds research-grade features from your captures: one row per minute per series, with order-book depth within 2, 5 and 10 bps, spread, imbalance, realised volatility, order-flow imbalance, trade counts and sizes over 1, 5 and 15 minutes, and quality columns (`qc_*`) saying how far each minute's book can be trusted. It also finds liquidity-stress events: minutes where 2-bp depth falls below its own past-week 1st percentile for at least 2 minutes.
 

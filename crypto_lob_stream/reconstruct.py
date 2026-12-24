@@ -19,7 +19,7 @@ import warnings
 
 import pyarrow.parquet as pq
 
-DOCS_URL = "https://github.com/Goodie-Goody/crypto_lob_stream_pypi#lob-reconstruction"
+DOCS_URL = "https://github.com/Goodie-Goody/crypto-lob-stream#lob-reconstruction"
 
 # Sensible default max_depth per exchange, matching what each exchange's
 # subscription actually delivers (see README "Known limitations" for the
