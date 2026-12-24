@@ -17,8 +17,9 @@ from crypto_lob_stream.schemas import DEPTH_SCHEMA, SNAPSHOT_SCHEMA
 LAST = (99.5, 123.0)    # the day's last update: a new best bid, size 123
 
 
-def _day(base, exchange, asset, n, *, chained=False):
-    """One snapshot, then n updates in one file (row groups of 25,000), as a published day stores them."""
+def _day(base, exchange, asset, n, *, chained=False, backwards=0):
+    """One snapshot, then n updates in one file (row groups of 25,000), as a published day stores them.
+    With ``backwards``, every block of that many updates is stored newest first."""
     snap = base / "snapshots" / exchange / asset / "2026-12-22.parquet"
     snap.parent.mkdir(parents=True)
     pq.write_table(pa.Table.from_pylist(
@@ -37,6 +38,9 @@ def _day(base, exchange, asset, n, *, chained=False):
         "last_update_id": pa.array(range(11, 11 + n), pa.int64()),
     })
     table = table.cast(pa.schema([DEPTH_SCHEMA.field(c) for c in table.column_names]))
+    if backwards:
+        order = [b + backwards - 1 - i for b in range(0, n, backwards) for i in range(backwards)]
+        table = table.take(pa.array(order))
     out = base / "depth" / exchange / asset / "2026-12-22.parquet"
     out.parent.mkdir(parents=True)
     pq.write_table(table, str(out), row_group_size=25_000)
@@ -69,4 +73,13 @@ def test_memory_does_not_grow_with_the_file(tmp_path, exchange, asset, chained):
     _day(small, exchange, asset, 200_000, chained=chained)
     _day(large, exchange, asset, 800_000, chained=chained)
     grew = _peak_mb(large, exchange, asset) - _peak_mb(small, exchange, asset)
+    assert grew < 5, f"4 times the rows took {grew:.1f} MB more"
+
+
+def test_memory_does_not_grow_with_a_binance_file_stored_out_of_id_order(tmp_path):
+    """Replayed in id order, sorted as it is read: only rows ahead of their turn are held."""
+    small, large = tmp_path / "small", tmp_path / "large"
+    _day(small, "binance", "BTCUSDT", 200_000, backwards=1000)
+    _day(large, "binance", "BTCUSDT", 800_000, backwards=1000)
+    grew = _peak_mb(large, "binance", "BTCUSDT") - _peak_mb(small, "binance", "BTCUSDT")
     assert grew < 5, f"4 times the rows took {grew:.1f} MB more"

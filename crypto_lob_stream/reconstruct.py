@@ -515,41 +515,48 @@ DEPTH_COLUMNS = ("timestamp_ms", "exchange_ts", "side", "price", "quantity", "fi
 
 
 def _depth_batches(path: Path, in_id_order: bool):
-    """A depth file's rows, PIECE at a time, as tables of the columns the replay uses (those
-    it has: old files lack some), in the order stored. With ``in_id_order``, in order of
-    last_update_id, as a stable sort would put them: a file already in that order (as a
-    recording is) is read a batch at a time all the same; only one that isn't is read whole
-    and sorted, as before."""
+    """A depth file's rows, about PIECE at a time, as tables of the columns the replay uses
+    (those it has: old files lack some), in the order stored. With ``in_id_order``, in order
+    of last_update_id, exactly as one stable sort of the whole file would put them, without
+    holding the file: see _in_id_order."""
     # pre_buffer off: by default the reader buffers the whole file ahead, which is what
     # reading in batches is here to avoid
     pf = pq.ParquetFile(str(path), pre_buffer=False)
     columns = [c for c in DEPTH_COLUMNS if c in pf.schema_arrow.names]
-    if in_id_order and not _ids_ascending(pf):
-        t = pf.read(columns=columns)
-        t = t.take(pc.sort_indices(t, [("last_update_id", "ascending")]))
-        for at in range(0, t.num_rows, PIECE):
-            yield t.slice(at, PIECE)
-        return
-    for batch in pf.iter_batches(batch_size=PIECE, columns=columns):
-        yield pa.Table.from_batches([batch])
+    batches = (pa.Table.from_batches([b]) for b in pf.iter_batches(batch_size=PIECE, columns=columns))
+    if in_id_order:
+        batches = _in_id_order(batches, _lowest_ids(pf))
+    yield from batches
 
 
-def _ids_ascending(pf) -> bool:
-    """Whether a file's last_update_id never goes down from one row to the next (reading only
-    that column, a batch at a time). Any empty id counts as out of order."""
-    last = None
+def _lowest_ids(pf) -> List[float]:
+    """For each batch of a file, the lowest last_update_id from there to the end of the file
+    (reading only that column). Empty ids don't count: the replay leaves those rows out."""
+    lows = []
     for batch in pf.iter_batches(batch_size=PIECE, columns=["last_update_id"]):
-        ids = batch.column(0)
-        if ids.null_count:
-            return False
-        if len(ids) == 0:
-            continue
-        if last is not None and ids[0].as_py() < last:
-            return False
-        if len(ids) > 1 and not pc.all(pc.greater_equal(ids.slice(1), ids.slice(0, len(ids) - 1))).as_py():
-            return False
-        last = ids[-1].as_py()
-    return True
+        low = pc.min(batch.column(0)).as_py()
+        lows.append(float("inf") if low is None else low)
+    for j in range(len(lows) - 2, -1, -1):
+        lows[j] = min(lows[j], lows[j + 1])
+    return lows
+
+
+def _in_id_order(batches, lows: List[float]):
+    """Batches in order of last_update_id, as one stable sort of the file gives. Each batch is
+    sorted together with the rows held back from before it (which came earlier in the file, so
+    they stay first among equal ids); a row is passed on once no row still to come can have a
+    lower id, and held back otherwise. A recording is in id order, so almost nothing is held."""
+    held = None
+    for j, t in enumerate(batches):
+        if held is not None:
+            t = pa.concat_tables([held, t])
+        t = t.take(pc.sort_indices(t, [("last_update_id", "ascending")]))
+        after = lows[j + 1] if j + 1 < len(lows) else float("inf")
+        ready = t.num_rows if after == float("inf") else pc.sum(pc.less_equal(t["last_update_id"], after)).as_py() or 0
+        held = t.slice(ready) if ready < t.num_rows else None
+        yield t.slice(0, ready)
+    if held is not None:
+        yield held
 
 
 def _link_offset(exchange: str) -> int:

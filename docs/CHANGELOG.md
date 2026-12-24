@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- **`reconstruct()` and `check_books()` work on a downloaded day.** A depth file is read 50,000 rows at a time, so a day from the dataset (one file per table, millions of rows) is rebuilt in the same memory as a short file, some 80 MB. Before, the whole file was held as Python rows: one Kraken day took more than 10 GB. The books come out exactly as before. A Binance file whose updates aren't stored in id order (a recording's are) is still read whole, to sort it.
+- **`reconstruct()` and `check_books()` work on a downloaded day.** A depth file is read 50,000 rows at a time, so a day from the dataset (one file per table, millions of rows) is rebuilt in the same memory as a short file, some 80 MB. Before, the whole file was held as Python rows: one Kraken day took more than 10 GB. The books come out exactly as before. A Binance file stored out of id order is sorted as it is read, holding back only the updates that come ahead of their turn.
 - **The repository is now `Goodie-Goody/crypto-lob-stream`**, the same name as the PyPI package and the dataset. Old links and clones keep working: GitHub sends them on to the new name.
 - **CI:** each workflow token has only what its job needs: write access is given to the one job that uses it, never to a whole workflow, and publishing is split so the job that builds the package can't write to the repository; a small job after it creates the GitHub Release. A test keeps it so.
 - **CI:** macOS jobs that GitHub cancelled for want of a Mac are re-run early each morning for up to 7 days, so their pull requests get a real result. Jobs that ran and failed are never re-run.

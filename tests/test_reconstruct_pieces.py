@@ -68,3 +68,22 @@ def test_a_binance_file_out_of_id_order_is_still_replayed_in_id_order(tmp_path):
         {"timestamp_ms": 2000, "first_update_id": 11, "last_update_id": 11, "side": "bid", "price": 98.0, "quantity": 1.0}])
     book = rc.reconstruct(str(tmp_path), "binance", "BTCUSDT", max_depth=5)
     assert book.bids[98.0] == 2.0
+
+
+def test_a_binance_update_stored_far_out_of_place_still_comes_in_id_order(tmp_path):
+    # id 11 stored last, after 12 to 15, all on one level: replayed by id, 98 ends at size 15
+    rows = [{"timestamp_ms": 2000 + i, "first_update_id": u, "last_update_id": u, "side": "bid", "price": 98.0,
+             "quantity": float(u)} for i, u in enumerate((12, 13, 14, 15, 11))]
+    _recording(tmp_path, "binance", "BTCUSDT", 10, rows)
+    book = rc.reconstruct(str(tmp_path), "binance", "BTCUSDT", max_depth=5)
+    assert book.bids[98.0] == 15.0
+
+
+def test_rows_sharing_an_id_stay_in_the_order_stored(tmp_path):
+    # one Binance message is many rows with one id: held back together, they keep their order
+    rows = [{"timestamp_ms": 2000 + i, "first_update_id": u, "last_update_id": u, "side": "bid", "price": p,
+             "quantity": q} for i, (u, p, q) in enumerate(((14, 97.0, 1.0), (12, 98.0, 1.0), (12, 98.0, 2.0),
+                                                            (11, 96.0, 1.0)))]
+    _recording(tmp_path, "binance", "BTCUSDT", 10, rows)
+    book = rc.reconstruct(str(tmp_path), "binance", "BTCUSDT", max_depth=5)
+    assert book.bids[98.0] == 2.0                          # the later of the two rows sharing id 12
