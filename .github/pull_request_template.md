@@ -1,3 +1,6 @@
+<!-- Every change starts as an issue: name the one this settles. -->
+Closes #
+
 ## What and why
 
 

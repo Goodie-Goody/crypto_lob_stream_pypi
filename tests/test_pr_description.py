@@ -12,6 +12,7 @@ spec.loader.exec_module(check_pr)
 
 TEMPLATE = (ROOT / ".github" / "pull_request_template.md").read_text()
 GOOD = TEMPLATE.replace("## What and why\n", "## What and why\n\nRuns the tests on Windows too, which found two bugs.\n", 1) \
+               .replace("Closes #", "Closes #61") \
                .replace("- [ ] Tests", "- [x] Tests").replace("- [ ] `crypto", "- [x] `crypto") \
                .replace("- [ ] The README", "- [x] The README").replace("- [ ] Output", "- [x] Output") \
                .replace("- [ ] No tokens", "- [x] No tokens").replace("- [ ] For a release", "- [ ] n/a, not a release. For a release")
@@ -54,3 +55,13 @@ def test_dependabot_is_exempt(tmp_path, monkeypatch, who, ok):
     event.write_text(json.dumps({"pull_request": {"body": "", "user": {"login": who}}}))
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     assert (check_pr.main() == 0) is ok
+
+
+@pytest.mark.parametrize("line", ["Closes #61", "fixes #7", "Resolves #120", "Closes Goodie-Goody/lob-collector-ops#25"])
+def test_a_linked_issue_in_any_usual_wording_passes(line):
+    assert check_pr.problems(GOOD.replace("Closes #61", line)) == []
+
+
+@pytest.mark.parametrize("line", ["", "Closes #", "see issue 61", "#61"])
+def test_no_linked_issue_fails(line):
+    assert any("issue" in p.lower() for p in check_pr.problems(GOOD.replace("Closes #61", line)))

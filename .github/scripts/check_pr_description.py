@@ -1,5 +1,5 @@
 """Fail a pull request whose description doesn't follow .github/pull_request_template.md:
-'What and why' must say something, every checklist item must be there, and each box is
+it must close an issue (every change goes issue, pull request, merge), 'What and why' must say something, every checklist item must be there, and each box is
 ticked or says 'n/a' and a reason. Reads the description from the event file, never
 from the command line: it is text anyone opening a pull request can write."""
 import json
@@ -11,6 +11,7 @@ from pathlib import Path
 TEMPLATE = Path(__file__).resolve().parents[1] / "pull_request_template.md"
 EXEMPT = {"dependabot[bot]"}                  # can't fill in a template
 MIN_WHY = 30                                  # characters: more than "fixes stuff"
+LINKED = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+([\w.-]+/[\w.-]+)?#\d+\b", re.I)
 
 
 def _items(text):
@@ -31,6 +32,8 @@ def _section(body, name):
 def problems(body):
     body = (body or "").replace("\r\n", "\n")
     found = []
+    if not LINKED.search(re.sub(r"<!--.*?-->", "", body, flags=re.S)):
+        found.append("No linked issue: add 'Closes #N' for the issue this pull request settles (open one first).")
     why = _section(body, "What and why")
     why_text = re.sub(r"<!--.*?-->", "", why or "", flags=re.S).strip()
     if len(why_text) < MIN_WHY:
