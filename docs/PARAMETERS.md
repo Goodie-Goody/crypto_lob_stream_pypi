@@ -1,11 +1,11 @@
 # LOBStreamer parameters
 
-[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+[Back to the README](https://github.com/Goodie-Goody/crypto-lob-stream#readme)
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | assets | list[str] | None | Symbols for the single-exchange form; normalised per exchange. Required unless `exchanges` is given. |
-| exchange | str | `"binance"` | Single-exchange form — see [Supported exchanges](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#supported-exchanges--features) for valid values. |
+| exchange | str | `"binance"` | Single-exchange form — see [Supported exchanges](https://github.com/Goodie-Goody/crypto-lob-stream#supported-exchanges--features) for valid values. |
 | exchanges | list[dict] | None | Multi-exchange form: `[{"exchange": ..., "assets": [...]}, ...]`. Overrides `assets`/`exchange` when given. |
 | output | str | `"local"` | `"local"`, or `"gcs"` (to be removed in 1.0, see [copying files to the cloud](FILES.md#copying-files-to-the-cloud)) |
 | output_dir | str | `"./lob_data"` | Base directory for local output |

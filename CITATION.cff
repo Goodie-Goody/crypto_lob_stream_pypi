@@ -15,7 +15,7 @@ authors:
 version: 0.14.1
 date-released: 2026-12-21
 license: MIT
-repository-code: "https://github.com/Goodie-Goody/crypto_lob_stream_pypi"
+repository-code: "https://github.com/Goodie-Goody/crypto-lob-stream"
 url: "https://pypi.org/project/crypto-lob-stream/"
 keywords:
   - cryptocurrency

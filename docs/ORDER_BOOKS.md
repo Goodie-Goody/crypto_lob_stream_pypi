@@ -1,6 +1,6 @@
 # Rebuilding the order book
 
-[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+[Back to the README](https://github.com/Goodie-Goody/crypto-lob-stream#readme)
 
 A snapshot is the full book frozen at one instant. A diff is one change since the last message: a price level's size went up, went down, or the level disappeared entirely. Replaying a snapshot plus every diff after it, in order, rebuilds the book at any point in between — that's the entire idea. Diffs are used instead of repeatedly re-sending a full snapshot because almost every update only touches one or two price levels; re-sending hundreds of unchanged levels every time would be enormously wasteful.
 

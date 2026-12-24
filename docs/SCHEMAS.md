@@ -1,6 +1,6 @@
 # Output tables, column by column
 
-[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+[Back to the README](https://github.com/Goodie-Goody/crypto-lob-stream#readme)
 
 Every table's `timestamp_ms` is local receive time; several also carry a separate, nullable `exchange_ts` — see [Timestamps](#timestamps-timestamp_ms-vs-exchange_ts) for the distinction and why it matters.
 

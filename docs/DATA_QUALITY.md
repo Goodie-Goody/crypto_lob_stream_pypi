@@ -1,12 +1,12 @@
 # Data quality checks
 
-[Back to the README](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#readme)
+[Back to the README](https://github.com/Goodie-Goody/crypto-lob-stream#readme)
 
 Two independent checks run while data is captured, and a third can be run on files already on disk.
 
 ## Gap detection
 
-On by default (`detect_gaps=True`) for exchanges with real sequence numbers (see the [table of exchanges](https://github.com/Goodie-Goody/crypto_lob_stream_pypi#supported-exchanges--features)). After every depth message, the new message's `first_update_id` is checked against the previous message's `last_update_id`; a mismatch means updates were missed and is logged plus written to a `gaps/` table (also checked at the very first live message after a connection, against the snapshot's own update id). Not meaningful for Coinbase/Kraken, which lack a real per-message sequence number — skipped automatically there rather than producing meaningless rows.
+On by default (`detect_gaps=True`) for exchanges with real sequence numbers (see the [table of exchanges](https://github.com/Goodie-Goody/crypto-lob-stream#supported-exchanges--features)). After every depth message, the new message's `first_update_id` is checked against the previous message's `last_update_id`; a mismatch means updates were missed and is logged plus written to a `gaps/` table (also checked at the very first live message after a connection, against the snapshot's own update id). Not meaningful for Coinbase/Kraken, which lack a real per-message sequence number — skipped automatically there rather than producing meaningless rows.
 
 When updates were missed and `resync_on_gap=True` (default), a fresh snapshot is requested automatically wherever a REST endpoint exists (Binance, Binance Futures). The request can fail, so check that a later snapshot is there. A negative `gap_size` means the exchange's counter went backwards; that is recorded, but no snapshot is requested. For socket-snapshot exchanges (OKX, Bybit family) there's no independent way to re-fetch just a snapshot without a full reconnect, so today this case logs and records the gap; the next automatic reconnect re-establishes a clean snapshot.
 
@@ -28,7 +28,7 @@ streamer.run()
 
 ## Auditing files for thin coverage
 
-`audit_coverage()` reads Parquet files already on disk and flags those whose data covers much less time than it should. That is the mark left by, for example, two writes landing on the same file name (fixed in 0.9.2; [full story](https://github.com/Goodie-Goody/crypto_lob_stream_pypi/releases/tag/v0.9.2)). Use it once on older data, or now and then on new data.
+`audit_coverage()` reads Parquet files already on disk and flags those whose data covers much less time than it should. That is the mark left by, for example, two writes landing on the same file name (fixed in 0.9.2; [full story](https://github.com/Goodie-Goody/crypto-lob-stream/releases/tag/v0.9.2)). Use it once on older data, or now and then on new data.
 
 ```python
 from crypto_lob_stream import audit_coverage, summarize

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "https://github.com/Goodie-Goody/crypto_lob_stream_pypi"
+REPO = "https://github.com/Goodie-Goody/crypto-lob-stream"
 PAGES = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
 
 
@@ -54,3 +54,11 @@ def test_sections_older_releases_point_to():
     readme = anchors(ROOT / "README.md")
     assert "lob-reconstruction" in readme            # written out: releases up to 0.12.2 can't be changed
     assert DOCS_URL.partition("#")[2] in readme
+
+
+def test_the_old_repository_name_is_gone():
+    """The repository was renamed to match PyPI and Hugging Face (#76)."""
+    old = "Goodie-Goody/" + "crypto_lob_stream_pypi"
+    files = [p for p in ROOT.rglob("*") if p.is_file() and p.suffix in {".md", ".py", ".toml", ".cff", ".yml", ".yaml", ".txt"}
+             and not {".git", ".venv", "build", "dist"} & set(p.relative_to(ROOT).parts)]
+    assert [str(p.relative_to(ROOT)) for p in files if old in p.read_text(encoding="utf-8", errors="ignore")] == []
