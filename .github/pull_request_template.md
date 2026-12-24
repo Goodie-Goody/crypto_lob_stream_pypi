@@ -3,6 +3,8 @@ Closes #
 
 ## What and why
 
+<!-- Write it here, under this heading: what changes, and why. The check reads only this section. -->
+
 
 ## Checked
 

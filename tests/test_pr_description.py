@@ -65,3 +65,16 @@ def test_a_linked_issue_in_any_usual_wording_passes(line):
 @pytest.mark.parametrize("line", ["", "Closes #", "see issue 61", "#61"])
 def test_no_linked_issue_fails(line):
     assert any("issue" in p.lower() for p in check_pr.problems(GOOD.replace("Closes #61", line)))
+
+
+def test_text_written_above_what_and_why_does_not_count_for_it():
+    """The easy mistake: the explanation above the heading, the section itself left empty."""
+    moved = GOOD.replace("Runs the tests on Windows too, which found two bugs.\n", "", 1)
+    moved = moved.replace("Closes #61", "Closes #61\n\nRuns the tests on Windows too, which found two bugs.")
+    assert any("What and why" in p for p in check_pr.problems(moved))
+
+
+def test_the_template_hint_alone_is_not_an_explanation():
+    hint_only = GOOD.replace("Runs the tests on Windows too, which found two bugs.\n", "", 1)
+    assert "<!--" in TEMPLATE.split("## What and why")[1].split("## Checked")[0]
+    assert any("What and why" in p for p in check_pr.problems(hint_only))
