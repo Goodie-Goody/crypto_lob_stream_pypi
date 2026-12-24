@@ -57,7 +57,8 @@ def test_dependabot_is_exempt(tmp_path, monkeypatch, who, ok):
     assert (check_pr.main() == 0) is ok
 
 
-@pytest.mark.parametrize("line", ["Closes #61", "fixes #7", "Resolves #120", "Closes Goodie-Goody/lob-collector-ops#25"])
+@pytest.mark.parametrize("line", ["Closes #61", "fixes #7", "Resolves #120", "Closes Goodie-Goody/lob-collector-ops#25",
+                                  "Closes: #61", "CLOSES: #61", "Fixes: Goodie-Goody/lob-collector-ops#25"])
 def test_a_linked_issue_in_any_usual_wording_passes(line):
     assert check_pr.problems(GOOD.replace("Closes #61", line)) == []
 

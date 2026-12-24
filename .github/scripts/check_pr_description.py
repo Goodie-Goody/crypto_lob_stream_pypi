@@ -11,7 +11,7 @@ from pathlib import Path
 TEMPLATE = Path(__file__).resolve().parents[1] / "pull_request_template.md"
 EXEMPT = {"dependabot[bot]"}                  # can't fill in a template
 MIN_WHY = 30                                  # characters: more than "fixes stuff"
-LINKED = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+([\w.-]+/[\w.-]+)?#\d+\b", re.I)
+LINKED = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?\s+([\w.-]+/[\w.-]+)?#\d+\b", re.I)   # as GitHub reads them
 
 
 def _items(text):
