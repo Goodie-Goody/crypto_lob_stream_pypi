@@ -23,7 +23,9 @@ checkpoint.
 
 Each checkpoint is rebuilt from scratch, from the last snapshot before it, so a long
 recording of a busy book is slow to check: pass ``start_ms``/``end_ms`` to check a
-part of it.
+part of it. With no snapshot before it (the recorder takes one only when it connects, so
+a day downloaded on its own may have none), it is rebuilt from the checkpoint before it,
+also a full book; ``started_from`` says which.
 """
 
 import warnings
@@ -34,7 +36,7 @@ import pyarrow.parquet as pq
 
 from .reconstruct import REST_SNAPSHOT, reconstruct
 
-FIELDS = ["checkpoint_ms", "checkpoint_id", "snapshot_ms", "best_bid_match", "best_ask_match",
+FIELDS = ["checkpoint_ms", "checkpoint_id", "snapshot_ms", "started_from", "best_bid_match", "best_ask_match",
           "levels", "levels_compared", "levels_matching", "share_matching", "crossed", "status", "detail"]
 
 
@@ -74,22 +76,35 @@ def check_books(
     found = _checkpoints(base / "checkpoints" / exchange / asset, start_ms, end_ms)
     if not found:
         raise FileNotFoundError(f"No checkpoints for {exchange}/{asset} in {base / 'checkpoints'}"
-                                + (" in that time range" if start_ms or end_ms else ""))
+                                + (" in that time range" if start_ms or end_ms else "")
+                                + ". Days downloaded from the dataset have them only if asked for: "
+                                  "--tables depth,snapshots,checkpoints (tables= in download()).")
     out = []
-    for rows in found:
+    for i, rows in enumerate(found):
         t, cid = rows[0]["timestamp_ms"], rows[0]["last_update_id"]
         row = dict.fromkeys(FIELDS)
         row.update(checkpoint_ms=t, checkpoint_id=cid, levels=levels)
         try:
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                if exchange in REST_SNAPSHOT:
-                    # same counter: the updates up to its id, whatever our clock did meanwhile
-                    book = reconstruct(str(base), exchange, asset, max_depth=max_depth, until_id=cid)
-                else:
-                    book = reconstruct(str(base), exchange, asset, max_depth=max_depth, until_ms=t)
+                # same counter on Binance: the updates up to its id, whatever our clock did meanwhile
+                limit = {"until_id": cid} if exchange in REST_SNAPSHOT else {"until_ms": t}
+                try:
+                    book = reconstruct(str(base), exchange, asset, max_depth=max_depth, **limit)
+                    row["started_from"] = "snapshot"
+                except FileNotFoundError:
+                    # No snapshot before it: the recorder takes one only when it connects, so a
+                    # day downloaded on its own may have none. The checkpoint before is a full
+                    # book too.
+                    if i == 0:
+                        raise
+                    book = reconstruct(str(base), exchange, asset, max_depth=max_depth, _start=found[i - 1], **limit)
+                    row["started_from"] = "checkpoint"
         except (FileNotFoundError, ValueError) as e:
-            row.update(status="no book", detail=str(e))
+            detail = str(e)
+            if i == 0 and isinstance(e, FileNotFoundError):
+                detail += " (nothing before the first checkpoint to start from: for a downloaded day, download the day before too)"
+            row.update(status="no book", detail=detail)
             out.append(row)
             continue
         ck_bids = {float(r["price"]): float(r["quantity"]) for r in rows if r["side"] == "bid" and r["quantity"] > 0}

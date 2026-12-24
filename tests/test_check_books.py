@@ -306,3 +306,48 @@ def test_files_entirely_after_the_time_are_not_read(tmp_path, monkeypatch):
     read.clear()
     reconstruct(str(tmp_path), ex, a, until_id=150)
     assert not [p for p in read if "2026-06-0" in p and "2026-06-01" not in p]
+
+
+# A downloaded day can have no snapshot before its checkpoints: the recorder takes one only
+# when it connects. Each checkpoint after the day's first then starts from the one before (#79).
+
+def test_without_a_snapshot_a_binance_checkpoint_starts_from_the_one_before(tmp_path):
+    ex, a = "binance", "BTCUSDT"
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01", [
+        *_book(_snap(T0 + 1_000, 100, [(100.0, 1.0)], ex, a)),
+        *_book(_snap(T0 + 9_000, 102, [(100.0, 1.0), (99.0, 2.0), (98.0, 3.0)], ex, a))], SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01", [
+        _diff(T0 + 2_000, 101, 99.0, 2.0, ex, a), _diff(T0 + 3_000, 102, 98.0, 3.0, ex, a)], DEPTH_SCHEMA)
+    first, second = check_books(str(tmp_path), ex, a)
+    assert first["status"] == "no book" and "day before" in first["detail"]
+    assert second["status"] == "match" and second["started_from"] == "checkpoint"
+    assert second["snapshot_ms"] == T0 + 1_000
+
+
+def test_without_a_snapshot_a_kraken_checkpoint_starts_from_the_one_before(tmp_path):
+    ex, a = "kraken", "BTC/USD"
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01", [
+        *_book(_snap(T0 + 1_000, T0 + 1_000, [(100.0, 1.0)], ex, a)),
+        *_book(_snap(T0 + 9_000, T0 + 8_990, [(100.0, 1.0), (99.0, 2.0)], ex, a))], SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01", [
+        _diff(T0 + 2_000, T0 + 1_990, 99.0, 2.0, ex, a),
+        _diff(T0 + 9_500, T0 + 9_490, 99.0, 0.0, ex, a)], DEPTH_SCHEMA)          # after the second
+    first, second = check_books(str(tmp_path), ex, a)
+    assert first["status"] == "no book"
+    assert second["status"] == "match" and second["started_from"] == "checkpoint"
+
+
+def test_a_snapshot_before_it_is_still_where_a_checkpoint_starts(tmp_path):
+    ex, a = _binance(tmp_path)
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01-000002",
+           _book(_snap(T0 + 1_500, 102, [(100.0, 1.0), (99.0, 2.0), (98.0, 3.0)], ex, a)), SNAPSHOT_SCHEMA)
+    [row] = check_books(str(tmp_path), ex, a)
+    assert row["started_from"] == "snapshot" and row["snapshot_ms"] == T0
+
+
+def test_no_checkpoints_says_how_to_download_them(tmp_path):
+    ex, a = _binance(tmp_path)
+    with pytest.raises(FileNotFoundError, match="checkpoints"):
+        check_books(str(tmp_path), ex, a)
+    with pytest.raises(FileNotFoundError, match="--tables"):
+        check_books(str(tmp_path), ex, a)

@@ -677,3 +677,18 @@ def test_if_the_last_folder_lock_fails_the_download_error_comes_through(tmp_path
     assert left and not any(dl._running(p) for p in left)      # left for cleanup, and not held
     monkeypatch.setattr(dl, "_folder_lock", real)
     assert dl.clear_cache(tmp_path / "d") == left
+
+
+def test_the_command_line_says_which_files_were_already_there(tmp_path, repo, monkeypatch, capsys):
+    import sys
+
+    from crypto_lob_stream import cli
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    argv = ["crypto-lob-stream", "download", "--exchange", "binance", "--asset", "BTCUSDT",
+            "--start", "2026-12-01", "--tables", "trades", "--out", str(tmp_path / "d")]
+    monkeypatch.setattr(sys, "argv", argv)
+    cli.main()
+    assert "1 downloaded" in capsys.readouterr().out
+    cli.main()
+    out = capsys.readouterr().out
+    assert "1 already there" in out and "0 downloaded" in out

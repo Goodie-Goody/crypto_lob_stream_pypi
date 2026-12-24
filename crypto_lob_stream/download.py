@@ -175,12 +175,13 @@ def download(
     different checksum (your own recording, compacted there, or an older revision) is
     never replaced unless ``overwrite=True``: FileExistsError names it.
     """
-    root, _ = _download(exchange, asset, start, end, tables, dest, repo, revision, overwrite)
+    root, _, _ = _download(exchange, asset, start, end, tables, dest, repo, revision, overwrite)
     return root
 
 
 def _download(exchange, asset, start, end, tables, dest, repo, revision, overwrite):
-    """download(), also returning the files checked against the manifest in this call."""
+    """download(), also returning the files checked against the manifest in this call, and
+    which of them were already there (the right file, so not downloaded again)."""
     tables = _tables(tables)
     exchange, asset = _series(exchange, asset)
     days = _days(start, end)
@@ -195,10 +196,10 @@ def _download(exchange, asset, start, end, tables, dest, repo, revision, overwri
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
-    missing_days, missing_files, checked = [], [], []
+    missing_days, missing_files, checked, kept = [], [], [], []
     try:
         _download_days(exchange, asset, days, tables, root, staging, repo, revision,
-                       missing_days, missing_files, checked, overwrite)
+                       missing_days, missing_files, checked, kept, overwrite)
     finally:
         lock.close()                                            # always: this download no longer holds it
         try:
@@ -210,11 +211,11 @@ def _download(exchange, asset, start, end, tables, dest, repo, revision, overwri
         warnings.warn(f"not published: {', '.join(missing_days)}", UserWarning, stacklevel=3)
     if missing_files:
         warnings.warn(f"not in the dataset: {', '.join(missing_files)}", UserWarning, stacklevel=3)
-    return root, checked
+    return root, checked, kept
 
 
 def _download_days(exchange, asset, days, tables, root, staging, repo, revision, missing_days, missing_files,
-                   checked, overwrite):
+                   checked, kept, overwrite):
     for day in days:
         sums = _manifest(repo, day, revision, staging)
         if sums is None:
@@ -231,6 +232,7 @@ def _download_days(exchange, asset, days, tables, root, staging, repo, revision,
             if out.exists():
                 if _sha(out) == want:
                     checked.append(out)
+                    kept.append(out)
                     continue
                 if not overwrite:
                     raise FileExistsError(f"{out} is already there and differs from the published file "
@@ -410,7 +412,7 @@ def load(
     read your own recordings, read their files directly."""
     if table not in TABLES:
         raise ValueError(f"unknown table {table!r}; choose from {list(TABLES)}")
-    _, files = _download(exchange, asset, start, end, (table,), dest, repo, revision, False)
+    _, files, _ = _download(exchange, asset, start, end, (table,), dest, repo, revision, False)
     if not files:
         raise FileNotFoundError(f"no published {table} for {exchange} {asset} from {start} to {end or start}")
     parts = [pq.read_table(f) for f in files]
