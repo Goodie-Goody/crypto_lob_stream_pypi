@@ -10,12 +10,13 @@ on:
     - cron: "41 4 * * *"          # 04:41 UTC daily, when Macs are easier to get
   workflow_dispatch:
 
-permissions:
-  actions: write                  # to re-run jobs; nothing else
+permissions: {}                   # nothing for the workflow as a whole
 
 jobs:
   retry:
     runs-on: ubuntu-latest
+    permissions:
+      actions: write              # to re-run jobs; nothing else
     timeout-minutes: 20
     env:
       GH_TOKEN: ${{ github.token }}

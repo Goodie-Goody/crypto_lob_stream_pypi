@@ -7,12 +7,13 @@ on:
   issues:
     types: [opened]
 
-permissions:
-  issues: write
-  pull-requests: write
+permissions: {}                   # nothing for the workflow as a whole
 
 jobs:
   assign:
+    permissions:
+      issues: write               # to assign; nothing else
+      pull-requests: write
     # Pull requests from a fork or from Dependabot get a read-only token, so they are left for the owner
     if: >-
       github.event_name == 'issues' ||

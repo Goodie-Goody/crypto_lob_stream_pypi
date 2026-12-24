@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **CI:** each workflow token has only what its job needs: write access is given to the one job that uses it, never to a whole workflow, and publishing is split so the job that builds the package can't write to the repository; a small job after it creates the GitHub Release. A test keeps it so.
 - **CI:** macOS jobs that GitHub cancelled for want of a Mac are re-run early each morning for up to 7 days, so their pull requests get a real result. Jobs that ran and failed are never re-run.
 - **Windows:** `features`, `export` and `all` now install `tzdata` there, since Windows has no time zone files: before, every features month failed on Windows with "No time zone found with key UTC". On a disk without hard links, a writer that finds another's lock file still being deleted waits for it instead of failing the write. The whole test suite now runs on Windows and macOS as well as Linux.
 - **Pull requests:** a required check (`PR description`) makes every pull request follow the template: a linked issue (`Closes #N`), 'What and why' filled in, and each checklist box ticked or marked 'n/a' with a reason. Dependabot's are exempt.
