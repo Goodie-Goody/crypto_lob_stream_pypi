@@ -59,3 +59,12 @@ def test_the_book_is_trimmed_once_a_file_not_once_a_piece(tmp_path):
         {"timestamp_ms": 2001, "first_update_id": 12, "last_update_id": 12, "side": "bid", "price": 100.0, "quantity": 0.0}])
     book = rc.reconstruct(str(tmp_path), "binance", "BTCUSDT", max_depth=2)
     assert book.bids == {99.0: 1.0, 98.0: 1.0}            # trimmed after the first piece, 98 would be lost
+
+
+def test_a_binance_file_out_of_id_order_is_still_replayed_in_id_order(tmp_path):
+    # stored newest first: replayed by id, 98 ends at size 2 (as one stable sort of the file gives)
+    _recording(tmp_path, "binance", "BTCUSDT", 10, [
+        {"timestamp_ms": 2001, "first_update_id": 12, "last_update_id": 12, "side": "bid", "price": 98.0, "quantity": 2.0},
+        {"timestamp_ms": 2000, "first_update_id": 11, "last_update_id": 11, "side": "bid", "price": 98.0, "quantity": 1.0}])
+    book = rc.reconstruct(str(tmp_path), "binance", "BTCUSDT", max_depth=5)
+    assert book.bids[98.0] == 2.0

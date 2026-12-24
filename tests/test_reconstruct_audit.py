@@ -5,7 +5,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 import importlib
-from pathlib import Path
 
 rc = importlib.import_module("crypto_lob_stream.reconstruct")
 from crypto_lob_stream.reconstruct import BookReconstructor, reconstruct
@@ -160,14 +159,14 @@ def test_chained_replay_goes_a_file_at_a_time(tmp_path, monkeypatch):
             uid += 1
         _write(tmp_path, "depth", ex, a, f"2026-06-01-00{minute}00", rows, DEPTH_SCHEMA)
     events = []
-    real_apply, real_read = BookReconstructor.apply_diffs, rc.pq.read_table
+    real_apply, real_batches = BookReconstructor.apply_diffs, rc.pq.ParquetFile.iter_batches
     monkeypatch.setattr(BookReconstructor, "apply_diffs",
                         lambda self, rows, **k: (events.append("apply"), real_apply(self, rows, **k))[1])
-    monkeypatch.setattr(rc.pq, "read_table", lambda p, *x, **k: (events.append("read" if "depth" in Path(p).parts else "snap"),
-                                                                  real_read(p, *x, **k))[1])
+    monkeypatch.setattr(rc.pq.ParquetFile, "iter_batches",            # how depth files are read
+                        lambda self, *x, **k: (events.append("read"), real_batches(self, *x, **k))[1])
     reconstruct(str(tmp_path), ex, a)
-    depth = [e for e in events if e != "snap"]
-    depth = [e for i, e in enumerate(depth) if i == 0 or e != depth[i - 1]]    # a file can take more than one apply
+    # a file can take more than one apply (its batches, then the prune at its end); reads stay as they are
+    depth = [e for i, e in enumerate(events) if not (e == "apply" and i and events[i - 1] == "apply")]
     assert depth[:4] == ["read", "apply", "read", "apply"]   # each file applied before the next is read
 
 

@@ -342,48 +342,42 @@ def reconstruct(
             continue            # every row was received after the time asked for (its stored statistics)
         if until_ms is not None and exchange in CHAINED and _all_after(f, max(until_ms, snapshot_ts) + FILE_SLACK_MS):
             continue            # nor can the update that links to the snapshot be in it
-        # Read as columns, and turned into Python rows only PIECE at a time: a day file from
-        # the published dataset holds millions of rows, far too many to hold as Python rows.
-        t = _read_depth(f)
-        n = t.num_rows
-        cut = n                 # rows from here on are after the time asked for
-        if exchange in REST_SNAPSHOT:
-            keep = pc.greater(t["last_update_id"], snapshot_anchor_id)
-            if until_ms is not None:
-                keep = pc.and_(keep, pc.less_equal(t["timestamp_ms"], until_ms))
-            if until_id is not None:
-                keep = pc.and_(keep, pc.less_equal(t["last_update_id"], until_id))
-            # Binance never restarts its counter, so the ids alone decide: an update newer than
-            # the snapshot follows it, however our clock moved meanwhile. (A stable sort, as before.)
-            t = t.filter(keep)
-            t = t.take(pc.sort_indices(t, [("last_update_id", "ascending")]))
-            n = cut = t.num_rows
-        elif until_ms is not None:
-            if past:
-                cut = 0
-            else:
-                first_after = pc.index(pc.greater(t["timestamp_ms"], until_ms), True).as_py()
-                cut = first_after if first_after >= 0 else n
-                past = cut < n
-            if exchange not in CHAINED:
-                t = t.slice(0, cut)
-                n = cut
-        if not our_clock and exchange == "kraken":
-            # Its ids are Kraken's times in milliseconds: no resets, so the ids alone decide
-            # (no clock of ours involved). An update can share the snapshot's millisecond, so
-            # keep it (sizes are absolute, applying one twice is harmless). Rows are already
-            # in the order received.
-            t = t.filter(pc.greater_equal(t["last_update_id"], snapshot_anchor_id))
-            n = t.num_rows
-        elif not our_clock and exchange not in CHAINED and exchange not in REST_SNAPSHOT:
-            # any other exchange with sequence ids: received after the snapshot, newer ids
-            t = t.filter(pc.and_(pc.greater_equal(t["timestamp_ms"], earliest),
-                                 pc.greater(t["last_update_id"], snapshot_anchor_id)))
-            t = t.take(pc.sort_indices(t, [("last_update_id", "ascending")]))
-            n = t.num_rows
-        applied = False
-        for at in range(0, n, PIECE):
-            rows = t.slice(at, PIECE).to_pylist()
+        # Read in batches of PIECE rows and turned into Python rows a batch at a time: a day
+        # file from the published dataset holds millions of rows, too many to hold at once.
+        by_id = not (our_clock or exchange == "kraken" or exchange in CHAINED)     # replayed in id order
+        # where the rows pass the time asked for, counted over the whole file (None: not yet)
+        cut = 0 if until_ms is not None and past and exchange not in REST_SNAPSHOT else None
+        applied, at = False, 0
+        for t in _depth_batches(f, by_id):
+            size = t.num_rows
+            if exchange in REST_SNAPSHOT:
+                # Binance never restarts its counter, so the ids alone decide: an update newer than
+                # the snapshot follows it, however our clock moved meanwhile.
+                keep = pc.greater(t["last_update_id"], snapshot_anchor_id)
+                if until_ms is not None:
+                    keep = pc.and_(keep, pc.less_equal(t["timestamp_ms"], until_ms))
+                if until_id is not None:
+                    keep = pc.and_(keep, pc.less_equal(t["last_update_id"], until_id))
+                t = t.filter(keep)
+            elif until_ms is not None:
+                if cut is None:
+                    first_after = pc.index(pc.greater(t["timestamp_ms"], until_ms), True).as_py()
+                    if first_after >= 0:
+                        cut, past = at + first_after, True
+                if exchange not in CHAINED and cut is not None:
+                    t = t.slice(0, max(cut - at, 0))
+            if not our_clock and exchange == "kraken":
+                # Its ids are Kraken's times in milliseconds: no resets, so the ids alone decide
+                # (no clock of ours involved). An update can share the snapshot's millisecond, so
+                # keep it (sizes are absolute, applying one twice is harmless). Rows are already
+                # in the order received.
+                t = t.filter(pc.greater_equal(t["last_update_id"], snapshot_anchor_id))
+            elif by_id and exchange not in REST_SNAPSHOT:
+                # any other exchange with sequence ids: received after the snapshot, newer ids
+                t = t.filter(pc.and_(pc.greater_equal(t["timestamp_ms"], earliest),
+                                     pc.greater(t["last_update_id"], snapshot_anchor_id)))
+            rows = t.to_pylist()
+            after = cut if cut is not None else float("inf")
             if our_clock:
                 # The updates carry the exchange's time and the snapshot ours, so the ids can't
                 # be compared. Replay in the order received, which is the order of the rows,
@@ -425,7 +419,7 @@ def reconstruct(
                         take = linked
                         if take:
                             chain = r["last_update_id"]
-                        elif k >= cut:
+                        elif k >= after:
                             pass                     # after the time asked for: says nothing about the book then
                         elif chain is not None and r["last_update_id"] > chain:
                             broken = True            # a newer update that doesn't follow on: one was lost
@@ -434,12 +428,15 @@ def reconstruct(
                     # rows after the time asked for still show where the chain starts (a later
                     # update linking to the snapshot means an earlier one was from before it),
                     # but are not applied
-                    if take and k < cut:
+                    if take and k < after:
                         mine.append(r)
                 rows = mine
             if rows:
                 book.apply_diffs(rows, end=False)          # more of this file may follow
                 applied = True
+            at += size
+            if exchange not in CHAINED and cut is not None and at >= cut:
+                break                                      # the rest is after the time asked for
         if applied:
             book.apply_diffs([])                           # the end of the file's batch: prune, as before
     if exchange in CHAINED and chain is None and unlinked:
@@ -511,16 +508,48 @@ def _flush_time_ms(path: Path) -> Optional[int]:
     return int(datetime(*map(int, m.groups()), tzinfo=timezone.utc).timestamp() * 1000)
 
 
-# Depth rows are turned into Python this many at a time (see the loop in reconstruct()).
+# Depth files are read, and turned into Python rows, this many rows at a time.
 PIECE = 50_000
 # What the replay reads of a depth file; the other columns would only take memory.
 DEPTH_COLUMNS = ("timestamp_ms", "exchange_ts", "side", "price", "quantity", "first_update_id", "last_update_id")
 
 
-def _read_depth(path: Path) -> pa.Table:
-    """The columns of a depth file the replay uses (those it has: old files lack some)."""
-    names = pq.ParquetFile(str(path)).schema_arrow.names
-    return pq.read_table(str(path), columns=[c for c in DEPTH_COLUMNS if c in names])
+def _depth_batches(path: Path, in_id_order: bool):
+    """A depth file's rows, PIECE at a time, as tables of the columns the replay uses (those
+    it has: old files lack some), in the order stored. With ``in_id_order``, in order of
+    last_update_id, as a stable sort would put them: a file already in that order (as a
+    recording is) is read a batch at a time all the same; only one that isn't is read whole
+    and sorted, as before."""
+    # pre_buffer off: by default the reader buffers the whole file ahead, which is what
+    # reading in batches is here to avoid
+    pf = pq.ParquetFile(str(path), pre_buffer=False)
+    columns = [c for c in DEPTH_COLUMNS if c in pf.schema_arrow.names]
+    if in_id_order and not _ids_ascending(pf):
+        t = pf.read(columns=columns)
+        t = t.take(pc.sort_indices(t, [("last_update_id", "ascending")]))
+        for at in range(0, t.num_rows, PIECE):
+            yield t.slice(at, PIECE)
+        return
+    for batch in pf.iter_batches(batch_size=PIECE, columns=columns):
+        yield pa.Table.from_batches([batch])
+
+
+def _ids_ascending(pf) -> bool:
+    """Whether a file's last_update_id never goes down from one row to the next (reading only
+    that column, a batch at a time). Any empty id counts as out of order."""
+    last = None
+    for batch in pf.iter_batches(batch_size=PIECE, columns=["last_update_id"]):
+        ids = batch.column(0)
+        if ids.null_count:
+            return False
+        if len(ids) == 0:
+            continue
+        if last is not None and ids[0].as_py() < last:
+            return False
+        if len(ids) > 1 and not pc.all(pc.greater_equal(ids.slice(1), ids.slice(0, len(ids) - 1))).as_py():
+            return False
+        last = ids[-1].as_py()
+    return True
 
 
 def _link_offset(exchange: str) -> int:
