@@ -151,7 +151,9 @@ def run_check_books(args):
             w.writerows(rows)
     s = summarize(rows)
     print(f"{args.exchange} {args.asset}: {s['checkpoints']} checkpoints, {s['match']} match, "
-          f"{s['differs']} differ, {s['no_book']} without a book to compare")
+          f"{s['differs']} differ, {s['no_book']} without a book to compare"
+          + (f"; {s['from_checkpoint']} started from the checkpoint before (no snapshot first)"
+             if s["from_checkpoint"] else ""))
     print(f"  best prices agree in {s['best_prices_agree']}, crossed books {s['crossed']}, "
           f"mean share of top-{args.levels} levels matching {s['mean_share_matching']}")
     for r in rows:
@@ -299,14 +301,15 @@ def main():
     if args.command == "download":
         from .download import _download
         try:
-            root, files = _download(args.exchange, args.asset, args.start, args.end,
-                                    [t.strip() for t in args.tables.split(",") if t.strip()], args.out,
-                                    "Goooddy/crypto-lob-stream", "main", args.overwrite)
+            root, files, kept = _download(args.exchange, args.asset, args.start, args.end,
+                                          [t.strip() for t in args.tables.split(",") if t.strip()], args.out,
+                                          "Goooddy/crypto-lob-stream", "main", args.overwrite)
         except (ValueError, OSError, ImportError) as e:   # OSError: drive and network errors too
             raise SystemExit(f"download: {e}") from None
         if not files:
             raise SystemExit(f"download: nothing published for {args.exchange} {args.asset} on those days")
-        print(f"{len(files)} files checked and saved under {root}")
+        print(f"{len(files)} files checked under {root}: {len(files) - len(kept)} downloaded, "
+              f"{len(kept)} already there")
         return
 
     if args.command == "export":

@@ -214,6 +214,7 @@ def reconstruct(
     max_depth=...,
     until_ms: Optional[int] = None,
     until_id: Optional[int] = None,
+    _start=None,
 ) -> BookReconstructor:
     """
     Load the most recent snapshot and every depth diff after it from a
@@ -250,50 +251,55 @@ def reconstruct(
     snapshot_dir = base / "snapshots" / exchange / asset
     depth_dir = base / "depth" / exchange / asset
 
-    snapshot_files = sorted(snapshot_dir.glob("*.parquet"), key=_newest_last)
-    if not snapshot_files:
-        raise FileNotFoundError(
-            f"No snapshot files found in {snapshot_dir}. "
-            f"Reconstruction needs at least one snapshot as a starting anchor."
-        )
-
-    # Put in order of the latest time each file holds, so the last one holds the most recent
-    # snapshot -- the anchor we replay diffs forward from. (By name, a compacted
-    # "2026-06-01" sorts after "2026-06-01-180500", which may hold a later snapshot.)
-    snapshot_rows = []
-    by_id = until_id is not None and exchange in REST_SNAPSHOT
-    if until_ms is None and not by_id:
-        snapshot_rows = pq.read_table(str(snapshot_files[-1])).to_pylist()
+    if _start is not None:
+        # check_books(): a full book to start from instead of a snapshot (a checkpoint, when
+        # no snapshot comes before the one it checks)
+        snapshot_rows = list(_start)
     else:
-        # The latest snapshot at or before the time (and, on Binance, the id) asked for,
-        # whichever file it is in: a compacted file can also hold later ones.
-        # Binance's and Kraken's ids never go back, so they order snapshots even when our
-        # clock was set back; elsewhere the time received does.
-        by_exchange_id = exchange in REST_SNAPSHOT or exchange == "kraken"
-        best = None
-        for i, sf in enumerate(snapshot_files):
-            if until_ms is not None and _all_after(sf, until_ms):
-                continue        # every snapshot in it is later (its stored statistics)
-            if by_id and (_min_id(sf) or 0) > until_id:
-                continue
-            for r in pq.read_table(str(sf)).to_pylist():
-                if until_ms is not None and r["timestamp_ms"] > until_ms:
+        snapshot_files = sorted(snapshot_dir.glob("*.parquet"), key=_newest_last)
+        if not snapshot_files:
+            raise FileNotFoundError(
+                f"No snapshot files found in {snapshot_dir}. "
+                f"Reconstruction needs at least one snapshot as a starting anchor."
+            )
+
+        # Put in order of the latest time each file holds, so the last one holds the most recent
+        # snapshot -- the anchor we replay diffs forward from. (By name, a compacted
+        # "2026-06-01" sorts after "2026-06-01-180500", which may hold a later snapshot.)
+        snapshot_rows = []
+        by_id = until_id is not None and exchange in REST_SNAPSHOT
+        if until_ms is None and not by_id:
+            snapshot_rows = pq.read_table(str(snapshot_files[-1])).to_pylist()
+        else:
+            # The latest snapshot at or before the time (and, on Binance, the id) asked for,
+            # whichever file it is in: a compacted file can also hold later ones.
+            # Binance's and Kraken's ids never go back, so they order snapshots even when our
+            # clock was set back; elsewhere the time received does.
+            by_exchange_id = exchange in REST_SNAPSHOT or exchange == "kraken"
+            best = None
+            for i, sf in enumerate(snapshot_files):
+                if until_ms is not None and _all_after(sf, until_ms):
+                    continue        # every snapshot in it is later (its stored statistics)
+                if by_id and (_min_id(sf) or 0) > until_id:
                     continue
-                if by_id and r["last_update_id"] > until_id:
-                    continue
-                key = (r["last_update_id"], r["timestamp_ms"], i) if by_exchange_id \
-                    else (r["timestamp_ms"], i, r["last_update_id"])
-                if best is None or key > best[0]:
-                    best = (key, [r])
-                elif key == best[0]:
-                    best[1].append(r)
-        snapshot_rows = best[1] if best else []
-    if not snapshot_rows:
-        if until_ms is not None or by_id:
-            limit = " and ".join(x for x in (f"time {until_ms}" if until_ms is not None else "",
-                                              f"id {until_id}" if by_id else "") if x)
-            raise FileNotFoundError(f"No {exchange}/{asset} snapshot at or before {limit}.")
-        raise ValueError(f"Snapshot file {snapshot_files[-1]} is empty.")
+                for r in pq.read_table(str(sf)).to_pylist():
+                    if until_ms is not None and r["timestamp_ms"] > until_ms:
+                        continue
+                    if by_id and r["last_update_id"] > until_id:
+                        continue
+                    key = (r["last_update_id"], r["timestamp_ms"], i) if by_exchange_id \
+                        else (r["timestamp_ms"], i, r["last_update_id"])
+                    if best is None or key > best[0]:
+                        best = (key, [r])
+                    elif key == best[0]:
+                        best[1].append(r)
+            snapshot_rows = best[1] if best else []
+        if not snapshot_rows:
+            if until_ms is not None or by_id:
+                limit = " and ".join(x for x in (f"time {until_ms}" if until_ms is not None else "",
+                                                  f"id {until_id}" if by_id else "") if x)
+                raise FileNotFoundError(f"No {exchange}/{asset} snapshot at or before {limit}.")
+            raise ValueError(f"Snapshot file {snapshot_files[-1]} is empty.")
     # A compacted file holds many snapshots one after another: use only the last one.
     last = snapshot_rows[-1]
     snapshot_rows = [r for r in snapshot_rows

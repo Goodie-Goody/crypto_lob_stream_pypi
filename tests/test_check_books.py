@@ -306,3 +306,86 @@ def test_files_entirely_after_the_time_are_not_read(tmp_path, monkeypatch):
     read.clear()
     reconstruct(str(tmp_path), ex, a, until_id=150)
     assert not [p for p in read if "2026-06-0" in p and "2026-06-01" not in p]
+
+
+# A downloaded day can have no snapshot before its checkpoints: the recorder takes one only
+# when it connects. Each checkpoint after the day's first then starts from the one before (#79).
+
+def test_without_a_snapshot_a_binance_checkpoint_starts_from_the_one_before(tmp_path):
+    ex, a = "binance", "BTCUSDT"
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01", [
+        *_book(_snap(T0 + 1_000, 100, [(100.0, 1.0)], ex, a)),
+        *_book(_snap(T0 + 9_000, 102, [(100.0, 1.0), (99.0, 2.0), (98.0, 3.0)], ex, a))], SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01", [
+        _diff(T0 + 2_000, 101, 99.0, 2.0, ex, a), _diff(T0 + 3_000, 102, 98.0, 3.0, ex, a)], DEPTH_SCHEMA)
+    first, second = check_books(str(tmp_path), ex, a)
+    assert first["status"] == "no book" and "day before" in first["detail"]
+    assert second["status"] == "match" and second["started_from"] == "checkpoint"
+    assert second["snapshot_ms"] == T0 + 1_000
+
+
+@pytest.mark.parametrize("ex,a", [("kraken", "BTC/USD"), ("bybit", "BTCUSDT"), ("okx", "BTC-USDT"),
+                                   ("coinbase", "BTC-USD")])
+def test_without_a_snapshot_other_exchanges_are_not_started_from_a_checkpoint(tmp_path, ex, a):
+    # docs/ORDER_BOOKS.md: their checkpoints check a book, a snapshot starts it (Kraken, Bybit and
+    # OKX can keep a level that has gone; Coinbase's comes over a second connection)
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01", [
+        *_book(_snap(T0 + 1_000, T0 + 1_000, [(100.0, 1.0)], ex, a)),
+        *_book(_snap(T0 + 9_000, T0 + 9_000, [(100.0, 1.0)], ex, a))], SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01", [_diff(T0 + 2_000, T0 + 2_000, 99.0, 2.0, ex, a)], DEPTH_SCHEMA)
+    rows = check_books(str(tmp_path), ex, a)
+    assert [r["status"] for r in rows] == ["no book", "no book"]
+    assert "from a snapshot" in rows[1]["detail"] and "day before" in rows[1]["detail"]
+
+
+def test_a_snapshot_before_it_is_still_where_a_checkpoint_starts(tmp_path):
+    ex, a = _binance(tmp_path)
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01-000002", [
+        *_book(_snap(T0 + 1_000, 101, [(100.0, 1.0)], ex, a)),
+        *_book(_snap(T0 + 1_500, 102, [(100.0, 1.0), (99.0, 2.0), (98.0, 3.0)], ex, a))], SNAPSHOT_SCHEMA)
+    _, row = check_books(str(tmp_path), ex, a)                 # a checkpoint before it, and the snapshot wins
+    assert row["started_from"] == "snapshot" and row["snapshot_ms"] == T0
+
+
+def test_no_checkpoints_says_how_to_download_them(tmp_path):
+    ex, a = _binance(tmp_path)
+    with pytest.raises(FileNotFoundError, match="checkpoints"):
+        check_books(str(tmp_path), ex, a)
+    with pytest.raises(FileNotFoundError, match="--tables"):
+        check_books(str(tmp_path), ex, a)
+
+
+def test_a_binance_checkpoint_starts_from_the_one_before_it_by_id_when_the_clock_went_back(tmp_path):
+    ex, a = "binance", "BTCUSDT"
+    # id 100 received at T0+2000, then the clock stepped back: id 200 received at T0+1000
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01", [
+        *_book(_snap(T0 + 2_000, 100, [(100.0, 1.0)], ex, a)),
+        *_book(_snap(T0 + 1_000, 200, [(100.0, 1.0), (99.0, 2.0)], ex, a))], SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01", [_diff(T0 + 900, 150, 99.0, 2.0, ex, a)], DEPTH_SCHEMA)
+    rows = {r["checkpoint_id"]: r for r in check_books(str(tmp_path), ex, a)}
+    assert rows[100]["status"] == "no book"                    # the lowest id: nothing before it
+    assert rows[200]["status"] == "match" and rows[200]["started_from"] == "checkpoint"
+
+
+def test_the_checkpoint_before_a_window_still_starts_its_first(tmp_path):
+    ex, a = "binance", "BTCUSDT"
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01", [
+        *_book(_snap(T0 + 1_000, 100, [(100.0, 1.0)], ex, a)),
+        *_book(_snap(T0 + 9_000, 102, [(100.0, 1.0), (99.0, 2.0), (98.0, 3.0)], ex, a))], SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01", [
+        _diff(T0 + 2_000, 101, 99.0, 2.0, ex, a), _diff(T0 + 3_000, 102, 98.0, 3.0, ex, a)], DEPTH_SCHEMA)
+    [row] = check_books(str(tmp_path), ex, a, start_ms=T0 + 5_000)          # only the second is asked for
+    assert row["status"] == "match" and row["started_from"] == "checkpoint"
+
+
+def test_the_command_line_says_how_many_started_from_a_checkpoint(tmp_path, monkeypatch, capsys):
+    ex, a = "binance", "BTCUSDT"
+    _write(tmp_path, "checkpoints", ex, a, "2026-06-01", [
+        *_book(_snap(T0 + 1_000, 100, [(100.0, 1.0)], ex, a)),
+        *_book(_snap(T0 + 9_000, 102, [(100.0, 1.0), (99.0, 2.0), (98.0, 3.0)], ex, a))], SNAPSHOT_SCHEMA)
+    _write(tmp_path, "depth", ex, a, "2026-06-01", [
+        _diff(T0 + 2_000, 101, 99.0, 2.0, ex, a), _diff(T0 + 3_000, 102, 98.0, 3.0, ex, a)], DEPTH_SCHEMA)
+    monkeypatch.setattr(sys, "argv", ["crypto-lob-stream", "check-books", "--src", str(tmp_path),
+                                      "--exchange", ex, "--asset", a])
+    cli.main()
+    assert "1 started from the checkpoint before" in capsys.readouterr().out
