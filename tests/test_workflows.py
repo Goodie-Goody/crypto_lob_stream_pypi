@@ -37,3 +37,29 @@ def test_a_job_that_can_write_the_repo_runs_no_code_of_ours(wf):
         if _can_write_repo(job.get("permissions")):
             steps = job.get("steps", [])
             assert not any("run" in s or "actions/checkout" in s.get("uses", "") for s in steps), (wf.name, name)
+
+
+def _workflow(name):
+    return yaml.safe_load((WORKFLOWS[0].parent / name).read_text())
+
+
+def test_publishing_and_the_release_happen_for_a_tag_only():
+    """publish.yml also runs, as a dry run, on pull requests that change it."""
+    jobs = _workflow("publish.yml")["jobs"]
+    for name in ("publish", "release"):
+        assert jobs[name]["if"] == "startsWith(github.ref, 'refs/tags/v')", name
+    assert "if" not in jobs["build"] and "if" not in jobs["sign"]          # the dry run builds and signs
+
+
+def test_the_release_carries_each_file_and_its_signature():
+    """What Scorecard's Signed-Releases looks for: a signature beside each file of a release."""
+    jobs = _workflow("publish.yml")["jobs"]
+    files = next(s for s in jobs["release"]["steps"] if "action-gh-release" in s.get("uses", ""))["with"]["files"]
+    assert {"dist/*.tar.gz", "dist/*.whl", "dist/*.sigstore.json"} <= set(files.split())
+    assert any("sigstore/gh-action-sigstore-python" in s.get("uses", "") for s in jobs["sign"]["steps"])
+    assert "contents" not in (jobs["sign"].get("permissions") or {})         # signing can't write the repo
+
+
+def test_a_release_pr_is_tested_on_macos():
+    on = _workflow("macos-weekly.yml")[True]                                # yaml reads "on:" as True
+    assert {"pyproject.toml", "CITATION.cff"} <= set(on["pull_request"]["paths"])

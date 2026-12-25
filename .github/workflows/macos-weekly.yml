@@ -1,11 +1,16 @@
 name: macOS weekly
 
 # macOS isn't in the tests on every commit (GitHub's macOS runners are scarce, and a job it
-# cancels for want of one turns the run red), so test it here: once a week on main, and by
-# hand before each release (gh workflow run macos-weekly.yml).
+# cancels for want of one turns the run red), so test it here: once a week on main, on every
+# pull request that changes the version (a release PR always does), and by hand
+# (gh workflow run macos-weekly.yml).
 on:
   schedule:
     - cron: "17 3 * * 0"          # Sundays 03:17 UTC, clear of the busy hours
+  pull_request:
+    paths:
+      - pyproject.toml
+      - CITATION.cff
   workflow_dispatch:
 
 permissions:
