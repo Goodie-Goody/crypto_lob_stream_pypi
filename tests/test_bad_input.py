@@ -43,6 +43,9 @@ def test_a_stale_resync_snapshot_does_not_start_a_loop_of_false_gaps(tmp_path, f
             if not tasks and not s._resyncing:
                 break
             await (asyncio.wait(tasks, timeout=0.1) if tasks else asyncio.sleep(0.1))
+        # and one more update after it: a snapshot that wrongly rewound the live position
+        # would make this one look like a gap
+        s._check_gap(exch, "BTCUSDT", 436, 445)
 
     asyncio.run(run())
     assert len(s._gap_buffer["binance:BTCUSDT"]) == 1             # no false gaps after it
