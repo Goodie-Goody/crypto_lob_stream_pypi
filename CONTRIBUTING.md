@@ -39,4 +39,4 @@ A release PR bumps the version in `pyproject.toml` and `CITATION.cff`, which als
 the tag (`v0.15.0`) then builds the files, signs them with Sigstore, publishes them to PyPI, and creates the GitHub
 release with the files and their signatures. If the release workflow stops after PyPI has the files, use "Re-run
 failed jobs", never "Re-run all jobs": PyPI refuses files it already has, so a full re-run would fail before the
-release.
+release. Once it is done, run Scorecard (`gh workflow run scorecard.yml`), so the score counts the new signed release.
