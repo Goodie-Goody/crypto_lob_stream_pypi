@@ -34,3 +34,9 @@ Adding an exchange means writing one adapter class against the `Exchange` interf
 
 Versions follow [Semantic Versioning](https://semver.org). Each release gets a git tag, a changelog entry, and is
 published to PyPI by GitHub Actions.
+
+A release PR bumps the version in `pyproject.toml` and `CITATION.cff`, which also runs the tests on macOS. Pushing
+the tag (`v0.15.0`) then builds the files, signs them with Sigstore, publishes them to PyPI, and creates the GitHub
+release with the files and their signatures. If the release workflow stops after PyPI has the files, use "Re-run
+failed jobs", never "Re-run all jobs": PyPI refuses files it already has, so a full re-run would fail before the
+release.
