@@ -25,19 +25,17 @@ jobs:
       - run: ruff check .              # lint: mistakes such as unused or shadowed names
       - run: pytest tests/ -v -W error::SyntaxWarning
 
-  # The whole suite on Windows and macOS too (the job above is Linux): file placing differs by
-  # system (os.rename, renameat2, renamex_np), and so do signals, paths and open-file rules.
+  # The whole suite on Windows too (the job above is Linux): file placing differs by system
+  # (os.rename, renameat2), and so do signals, paths and open-file rules. macOS is tested by
+  # macos-weekly.yml, not here: GitHub often has no Mac free, and a job it cancels for that
+  # turns the run red whatever continue-on-error says.
   other-systems:
     runs-on: ${{ matrix.os }}
-    # GitHub often has no Mac free ("not acquired ... capacity constraints"), so a macOS job
-    # that fails or never starts doesn't turn the run red. It still shows red on its own,
-    # and macos-weekly.yml tests macOS every week regardless.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
