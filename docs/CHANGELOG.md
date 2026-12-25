@@ -2,6 +2,11 @@
 
 [Back to the README](https://github.com/Goodie-Goody/crypto-lob-stream#readme)
 
+## Unreleased
+
+- **Python 3.11 or newer.** Python 3.10 reached its end of life in October 2026, and the fixed versions of some dependencies no longer support it. The package is now tested on every Python it supports, 3.11 to 3.15, where before it was tested on 3.10 and 3.12 only.
+- **CI:** the locked test dependencies were remade for the new Pythons: filelock 4.7.0, with the security fix that needs Python 3.11, numpy 2.5.5 and pyarrow 27.0.0, which have wheels for 3.14 and 3.15. Python 3.11 has a lock of its own, since numpy 2.5 no longer installs there.
+
 ## 0.15.0 (25 December 2026)
 
 - **New: `download()`, `load()` and `crypto-lob-stream download`** fetch days of the published dataset ([Goooddy/crypto-lob-stream](https://huggingface.co/datasets/Goooddy/crypto-lob-stream)) into a folder laid out like the recorder's own, so `reconstruct`, `export`, `features` and `manifest` work on it as they are. Every file is checked against the SHA-256 in that day's manifest, and a file already there with the right checksum isn't downloaded again. A file already there that differs (your own recording, say) is never replaced unless you ask (`overwrite=True`, `--overwrite`). Each call stages its files in a folder of its own, so two downloads into one folder don't disturb each other. `load()` returns one table over a range of days as a pyarrow Table, reading only files checked against the manifest. Assets may be written either way (`BTCUSDT` becomes `BTC-USDT` on OKX, `BTC/USD` on Kraken), exchange names may be in capitals, names that could reach outside the folder are refused, and a time with a time zone counts as its UTC day. `clear_cache()` deletes only the files `download()` placed, and only while each is still the file it placed (a small checksum file for each is kept under `.lob-downloads`, written before the file is placed). It never touches your own recordings in the same table folders or anything reached through a symbolic link, and leaves the staging of a download still running (each holds a lock on its staging folder). Downloads and `clear_cache()` take turns on one lock for the folder (`.lob-downloads.lock`), so cleanup never sees a download half done. Needs `pip install crypto-lob-stream[hub]`.

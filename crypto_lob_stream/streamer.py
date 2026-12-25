@@ -1008,8 +1008,8 @@ class LOBStreamer:
             return
         batches = self._take_batches()
         if batches:
-            # A plain executor future, not a Task: on Python 3.10, Ctrl+C cancels every Task at
-            # once, and cancelling this one would drop the batches it was writing.
+            # A plain executor future, not a Task: when every Task is cancelled at once (asyncio.run
+            # does that on the way out), cancelling this one would drop the batches it was writing.
             write = asyncio.get_running_loop().run_in_executor(
                 None, functools.partial(self._write_batches, batches, self._flush_ts()))
             counts, failed, stopping = await _finish(write, batches)

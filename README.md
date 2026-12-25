@@ -25,7 +25,7 @@ Record the order books, trades and futures data of major crypto exchanges to Par
 pip install crypto-lob-stream
 ```
 
-Requires Python 3.10+. Extras: `"crypto-lob-stream[features]"` for features and stress events, `[export]` for the export command, `[hub]` to download the published dataset, `[gcs]` for Google Cloud Storage, `[fast]` for a faster event loop on Linux and macOS.
+Requires Python 3.11+. Extras: `"crypto-lob-stream[features]"` for features and stress events, `[export]` for the export command, `[hub]` to download the published dataset, `[gcs]` for Google Cloud Storage, `[fast]` for a faster event loop on Linux and macOS.
 
 On Windows, if `crypto-lob-stream` isn't found, use `python -m crypto_lob_stream.cli` instead.
 
