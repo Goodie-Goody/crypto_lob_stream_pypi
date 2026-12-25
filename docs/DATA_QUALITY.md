@@ -51,3 +51,7 @@ Use it on tables that fill all the time, such as `trades` and `depth`. Tables wi
 A flag is a reason to look, not proof of lost data: the check compares the first and last row of each file, so a quiet market can be flagged too.
 
 Leave `snapshots/` out. A snapshot is taken once per connection, so a healthy one always looks thin.
+
+## Compared with a second recording
+
+The published dataset is also checked against independent recordings of the same markets. BTC, ETH and SOL spot on Binance, Bybit and OKX were compared for six days in December 2026 ([method and results](https://github.com/Goodie-Goody/maic/tree/v2/docs/results/source_check)). The rules for the perpetuals, Coinbase and Kraken were fixed before any of their data was downloaded: [second recording: pass rules](SECOND_RECORDING.md).
