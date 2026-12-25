@@ -3,6 +3,7 @@ import asyncio
 import logging
 
 import pyarrow.parquet as pq
+import pytest
 
 from crypto_lob_stream import LOBStreamer, writers
 from crypto_lob_stream.exchanges import Exchange
@@ -14,14 +15,15 @@ def streamer(tmp_path, **kw):
                        log_dir=str(tmp_path / "logs"), **kw)
 
 
-def test_a_stale_resync_snapshot_does_not_start_a_loop_of_false_gaps(tmp_path):
+@pytest.mark.parametrize("fetch_s", [0.05, 1.0], ids=["fast fetch", "slow fetch, as on a loaded machine"])
+def test_a_stale_resync_snapshot_does_not_start_a_loop_of_false_gaps(tmp_path, fetch_s):
     s = streamer(tmp_path)
     exch = s.feeds[0].exchange
     fetches = []
 
     async def slow_snapshot(e, asset):
         fetches.append(1)
-        await asyncio.sleep(0.05)       # the live stream moves on meanwhile
+        await asyncio.sleep(fetch_s)    # the live stream moves on meanwhile
         uid = 125 if len(fetches) == 1 else 200     # first too old to cover the gap, then newer
         return [{**r, "exchange": e.name} for r in
                 e.parse_snapshot(asset, {"lastUpdateId": uid, "bids": [["1", "1"]], "asks": [["2", "1"]]})]
@@ -34,6 +36,13 @@ def test_a_stale_resync_snapshot_does_not_start_a_loop_of_false_gaps(tmp_path):
         for lo in range(136, 436, 10):                    # then a contiguous stream
             s._check_gap(exch, "BTCUSDT", lo, lo + 9)
             await asyncio.sleep(0.05)
+        # Then wait for the resync the gap started to finish, its retry included (a second's
+        # wait after a snapshot that is too old): not a fixed time, which a slow machine overruns.
+        for _ in range(200):
+            tasks = {t for ts in s._tasks.values() for t in ts}
+            if not tasks and not s._resyncing:
+                break
+            await (asyncio.wait(tasks, timeout=0.1) if tasks else asyncio.sleep(0.1))
 
     asyncio.run(run())
     assert len(s._gap_buffer["binance:BTCUSDT"]) == 1             # no false gaps after it
