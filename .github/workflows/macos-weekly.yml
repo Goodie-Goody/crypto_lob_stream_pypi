@@ -1,7 +1,8 @@
 name: macOS weekly
 
-# Pull requests often can't get a Mac (GitHub's macOS runners are scarce), so test macOS
-# once a week on main as well, and on demand from the Actions tab.
+# macOS isn't in the tests on every commit (GitHub's macOS runners are scarce, and a job it
+# cancels for want of one turns the run red), so test it here: once a week on main, and by
+# hand before each release (gh workflow run macos-weekly.yml).
 on:
   schedule:
     - cron: "17 3 * * 0"          # Sundays 03:17 UTC, clear of the busy hours
