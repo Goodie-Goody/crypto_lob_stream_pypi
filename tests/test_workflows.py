@@ -82,3 +82,8 @@ def test_a_release_pr_is_tested_on_macos():
     runners = [j["runs-on"] for j in wf["jobs"].values()
                if any("pytest" in str(s.get("run", "")) for s in j.get("steps", []))]
     assert runners and all(str(r).startswith("macos") for r in runners), runners
+
+
+def test_scorecard_can_be_run_by_hand():
+    """A release is a tag, not a push to main, so Scorecard wouldn't see it until the next merge or Monday."""
+    assert "workflow_dispatch" in _workflow("scorecard.yml")[True]           # yaml reads "on:" as True

@@ -7,6 +7,9 @@ on:
     - cron: "23 4 * * 1"          # Mondays, so the "Maintained" check stays current
   push:
     branches: [main]
+  # by hand too, e.g. after a release (the tag isn't a push to main):
+  # gh workflow run scorecard.yml
+  workflow_dispatch:
 
 permissions: read-all
 
