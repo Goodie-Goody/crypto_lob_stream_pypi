@@ -3,6 +3,7 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,15 +21,31 @@ def _supported():
     return project["requires-python"], sorted(listed, key=_version)
 
 
-def _test_matrix():
+def _test_matrix(matrix=None):
     """(Python, lock file) for each test job, with include: applied as GitHub does."""
-    matrix = yaml.safe_load((ROOT / ".github" / "workflows" / "test.yml").read_text())["jobs"]["test"]["strategy"]["matrix"]
+    if matrix is None:
+        matrix = yaml.safe_load((ROOT / ".github" / "workflows" / "test.yml").read_text())["jobs"]["test"]["strategy"]["matrix"]
+    # exclude: would drop a job this reading still counts, so it isn't used: leave a version out of the list instead
+    assert "exclude" not in matrix, "test.yml: drop the version from python-version rather than exclude it"
     jobs = {v: None for v in matrix["python-version"]}
     for extra in matrix.get("include", []):
-        for v in jobs:
-            if extra.get("python-version", v) == v:
-                jobs[v] = extra.get("lock", jobs[v])
+        v = extra.get("python-version")
+        if v is not None and v not in jobs:                  # an include that matches no job adds one
+            jobs[v] = extra.get("lock")
+            continue
+        for w in jobs:
+            if v in (None, w):
+                jobs[w] = extra.get("lock", jobs[w])
     return jobs
+
+
+def test_the_matrix_is_read_as_github_runs_it():
+    base = {"python-version": ["3.11", "3.12"],
+            "include": [{"lock": "a.txt"}, {"python-version": "3.11", "lock": "b.txt"},
+                        {"python-version": "3.16", "lock": "c.txt"}]}
+    assert _test_matrix(base) == {"3.11": "b.txt", "3.12": "a.txt", "3.16": "c.txt"}
+    with pytest.raises(AssertionError, match="exclude"):
+        _test_matrix({**base, "exclude": [{"python-version": "3.12"}]})
 
 
 def _locked_on(lock):
