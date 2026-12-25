@@ -24,8 +24,9 @@ checkpoint.
 Each checkpoint is rebuilt from scratch, from the last snapshot before it, so a long
 recording of a busy book is slow to check: pass ``start_ms``/``end_ms`` to check a
 part of it. With no snapshot before it (the recorder takes one only when it connects, so
-a day downloaded on its own may have none), it is rebuilt from the checkpoint before it,
-also a full book; ``started_from`` says which.
+a day downloaded on its own may have none), a Binance or Binance Futures checkpoint is
+rebuilt from the one before it by id, which carries the same counter; ``started_from``
+says which. Other exchanges start only from a snapshot (docs/ORDER_BOOKS.md).
 """
 
 import warnings
@@ -73,14 +74,17 @@ def check_books(
     if not isinstance(levels, int) or levels < 1:
         raise ValueError(f"levels must be a whole number of at least 1, not {levels!r}")
     base = Path(output_dir)
-    found = _checkpoints(base / "checkpoints" / exchange / asset, start_ms, end_ms)
+    # all of them: one before the window can still be where the window's first starts
+    every = _checkpoints(base / "checkpoints" / exchange / asset, None, None)
+    found = [c for c in every if (start_ms is None or c[0]["timestamp_ms"] >= start_ms)
+             and (end_ms is None or c[0]["timestamp_ms"] <= end_ms)]
     if not found:
         raise FileNotFoundError(f"No checkpoints for {exchange}/{asset} in {base / 'checkpoints'}"
                                 + (" in that time range" if start_ms or end_ms else "")
                                 + ". Days downloaded from the dataset have them only if asked for: "
                                   "--tables depth,snapshots,checkpoints (tables= in download()).")
     out = []
-    for i, rows in enumerate(found):
+    for rows in found:
         t, cid = rows[0]["timestamp_ms"], rows[0]["last_update_id"]
         row = dict.fromkeys(FIELDS)
         row.update(checkpoint_ms=t, checkpoint_id=cid, levels=levels)
@@ -92,19 +96,24 @@ def check_books(
                 try:
                     book = reconstruct(str(base), exchange, asset, max_depth=max_depth, **limit)
                     row["started_from"] = "snapshot"
-                except FileNotFoundError:
+                except FileNotFoundError as e:
                     # No snapshot before it: the recorder takes one only when it connects, so a
-                    # day downloaded on its own may have none. The checkpoint before is a full
-                    # book too.
-                    if i == 0:
-                        raise
-                    book = reconstruct(str(base), exchange, asset, max_depth=max_depth, _start=found[i - 1], **limit)
+                    # day downloaded on its own may have none. On Binance a checkpoint carries
+                    # the updates' own counter, so the one before it (by id, whatever the clock
+                    # did) starts the book exactly as a snapshot would (docs/ORDER_BOOKS.md).
+                    # Elsewhere a checkpoint can check a book but not start one.
+                    if exchange not in REST_SNAPSHOT:
+                        raise FileNotFoundError(f"{e} A {exchange} book is started only from a snapshot: "
+                                                "for a downloaded day, download the day before too.") from None
+                    before = [c for c in every if c[0]["last_update_id"] < cid]
+                    if not before:
+                        raise FileNotFoundError(f"{e} Nothing before this checkpoint to start from: "
+                                                "for a downloaded day, download the day before too.") from None
+                    start = max(before, key=lambda c: c[0]["last_update_id"])
+                    book = reconstruct(str(base), exchange, asset, max_depth=max_depth, _start=start, **limit)
                     row["started_from"] = "checkpoint"
         except (FileNotFoundError, ValueError) as e:
-            detail = str(e)
-            if i == 0 and isinstance(e, FileNotFoundError):
-                detail += " (nothing before the first checkpoint to start from: for a downloaded day, download the day before too)"
-            row.update(status="no book", detail=detail)
+            row.update(status="no book", detail=str(e))
             out.append(row)
             continue
         ck_bids = {float(r["price"]): float(r["quantity"]) for r in rows if r["side"] == "bid" and r["quantity"] > 0}
@@ -140,6 +149,7 @@ def summarize(rows: List[dict]) -> Dict[str, object]:
         "match": sum(r["status"] == "match" for r in rows),
         "differs": sum(r["status"] == "differs" for r in rows),
         "no_book": len(rows) - len(checked),
+        "from_checkpoint": sum(r.get("started_from") == "checkpoint" for r in checked),
         "best_prices_agree": sum(bool(r["best_bid_match"] and r["best_ask_match"]) for r in checked),
         "crossed": sum(bool(r["crossed"]) for r in checked),
         "mean_share_matching": round(sum(shares) / len(shares), 4) if shares else None,

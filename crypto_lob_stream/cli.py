@@ -151,7 +151,9 @@ def run_check_books(args):
             w.writerows(rows)
     s = summarize(rows)
     print(f"{args.exchange} {args.asset}: {s['checkpoints']} checkpoints, {s['match']} match, "
-          f"{s['differs']} differ, {s['no_book']} without a book to compare")
+          f"{s['differs']} differ, {s['no_book']} without a book to compare"
+          + (f"; {s['from_checkpoint']} started from the checkpoint before (no snapshot first)"
+             if s["from_checkpoint"] else ""))
     print(f"  best prices agree in {s['best_prices_agree']}, crossed books {s['crossed']}, "
           f"mean share of top-{args.levels} levels matching {s['mean_share_matching']}")
     for r in rows:

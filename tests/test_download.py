@@ -692,3 +692,15 @@ def test_the_command_line_says_which_files_were_already_there(tmp_path, repo, mo
     cli.main()
     out = capsys.readouterr().out
     assert "1 already there" in out and "0 downloaded" in out
+
+
+def test_a_table_asked_for_twice_is_downloaded_and_counted_once(tmp_path, repo, monkeypatch, capsys):
+    import sys
+
+    from crypto_lob_stream import cli
+    repo("2026-12-01", "trades", [{"timestamp_ms": 1}])
+    monkeypatch.setattr(sys, "argv", ["crypto-lob-stream", "download", "--exchange", "binance", "--asset", "BTCUSDT",
+                                      "--start", "2026-12-01", "--tables", "trades,trades", "--out", str(tmp_path / "d")])
+    cli.main()
+    out = capsys.readouterr().out
+    assert "1 files checked" in out and "1 downloaded, 0 already there" in out

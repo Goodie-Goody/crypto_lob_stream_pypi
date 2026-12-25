@@ -147,7 +147,7 @@ def _tables(tables) -> List[str]:
     bad = [t for t in tables if t not in TABLES]
     if bad:
         raise ValueError(f"unknown table(s) {bad}; choose from {list(TABLES)}")
-    return tables
+    return list(dict.fromkeys(tables))                     # each once, in the order asked
 
 
 def download(
