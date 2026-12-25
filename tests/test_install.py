@@ -1,8 +1,5 @@
 """What a plain install pulls in, on systems the Linux CI job can't see."""
-try:
-    import tomllib
-except ImportError:                     # Python 3.10
-    import tomli as tomllib
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent

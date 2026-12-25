@@ -39,7 +39,6 @@ comment at the top of schemas.py for the full rationale.
 
 import hashlib
 from decimal import Decimal
-import re
 import time
 import zlib
 from abc import ABC, abstractmethod
@@ -51,8 +50,7 @@ def _iso_ms(text: Optional[str]) -> Optional[int]:
     """'2026-05-11T09:00:00Z' as milliseconds. Without a time zone it is read as UTC, never as local time."""
     if not text:
         return None
-    # Python 3.10 only reads 3 or 6 decimal places ("…:00.12Z" fails there), so pad or cut to 6.
-    text = re.sub(r"(\.\d+)", lambda m: (m.group(1) + "000000")[:7], text.replace("Z", "+00:00"), count=1)
+    # Since Python 3.11 this reads "Z" and any number of decimal places (past 6 are cut, not rounded).
     t = datetime.fromisoformat(text)
     return int((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp() * 1000)
 

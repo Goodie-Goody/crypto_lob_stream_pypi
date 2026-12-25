@@ -111,7 +111,7 @@ def test_a_second_sigterm_during_a_write_does_not_lose_it(tmp_path):
 
 
 def test_cancelling_every_task_at_once_does_not_lose_a_write(tmp_path):
-    """What Ctrl+C does on Python 3.10: every task is cancelled together."""
+    """What asyncio.run does on the way out, and Ctrl+C did on Python 3.10: every task is cancelled together."""
     s = LOBStreamer(assets=["BTCUSDT"], exchange="binance", output_dir=str(tmp_path),
                     log_dir=str(tmp_path / "logs"))
 

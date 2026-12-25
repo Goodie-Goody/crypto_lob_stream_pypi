@@ -15,7 +15,7 @@ reviews:
       instructions: >-
         Runs for months recording live market data. Look hardest for anything that could lose, repeat or reorder
         data without saying so: overwritten files, swallowed errors, off-by-one time edges, update ids, time zones,
-        and receive time (timestamp_ms) mixed up with exchange time (exchange_ts). Must work on Python 3.10.
+        and receive time (timestamp_ms) mixed up with exchange time (exchange_ts). Must work on Python 3.11 and newer.
     - path: "crypto_lob_stream/features/**"
       instructions: >-
         A row stamped t may only use data from before t. Flag any use of later data. Unknown must be null, never zero.
