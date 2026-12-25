@@ -48,7 +48,20 @@ def test_publishing_and_the_release_happen_for_a_tag_only():
     jobs = _workflow("publish.yml")["jobs"]
     for name in ("publish", "release"):
         assert jobs[name]["if"] == "startsWith(github.ref, 'refs/tags/v')", name
-    assert "if" not in jobs["build"] and "if" not in jobs["sign"]          # the dry run builds and signs
+    assert "if" not in jobs["build"]                                       # the dry run builds and signs
+
+
+def test_nothing_reaches_pypi_until_it_is_signed():
+    """A signing failure must stop the release before PyPI, not after it."""
+    needs = _workflow("publish.yml")["jobs"]["publish"]["needs"]
+    assert {"build", "sign"} <= set([needs] if isinstance(needs, str) else needs)
+
+
+def test_a_pull_request_from_a_fork_is_not_signed():
+    """A fork's pull request gets no identity token, and Sigstore would wait for a browser."""
+    cond = _workflow("publish.yml")["jobs"]["sign"]["if"]
+    assert "github.event_name != 'pull_request'" in cond
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in cond
 
 
 def test_the_release_carries_each_file_and_its_signature():
@@ -56,10 +69,16 @@ def test_the_release_carries_each_file_and_its_signature():
     jobs = _workflow("publish.yml")["jobs"]
     files = next(s for s in jobs["release"]["steps"] if "action-gh-release" in s.get("uses", ""))["with"]["files"]
     assert {"dist/*.tar.gz", "dist/*.whl", "dist/*.sigstore.json"} <= set(files.split())
-    assert any("sigstore/gh-action-sigstore-python" in s.get("uses", "") for s in jobs["sign"]["steps"])
-    assert "contents" not in (jobs["sign"].get("permissions") or {})         # signing can't write the repo
+    sign = next(s for s in jobs["sign"]["steps"] if "sigstore/gh-action-sigstore-python" in s.get("uses", ""))
+    assert {"./dist/*.tar.gz", "./dist/*.whl"} <= set(sign["with"]["inputs"].split())   # both, not one
+    assert not _can_write_repo(jobs["sign"].get("permissions"))           # signing can't write the repo
 
 
 def test_a_release_pr_is_tested_on_macos():
-    on = _workflow("macos-weekly.yml")[True]                                # yaml reads "on:" as True
-    assert {"pyproject.toml", "CITATION.cff"} <= set(on["pull_request"]["paths"])
+    wf = _workflow("macos-weekly.yml")
+    paths = wf[True]["pull_request"]["paths"]                              # yaml reads "on:" as True
+    assert {"pyproject.toml", "CITATION.cff"} <= set(paths)
+    assert not any(p.startswith("!") for p in paths), paths               # nothing taken back out
+    runners = [j["runs-on"] for j in wf["jobs"].values()
+               if any("pytest" in str(s.get("run", "")) for s in j.get("steps", []))]
+    assert runners and all(str(r).startswith("macos") for r in runners), runners

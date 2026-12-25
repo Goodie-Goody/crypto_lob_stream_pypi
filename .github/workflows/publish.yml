@@ -32,10 +32,11 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # PyPI trusted publishing, for a tag only.
+  # PyPI trusted publishing, for a tag only, and only once the files are signed: a signing
+  # failure stops the release before PyPI, not after it.
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, sign]
     runs-on: ubuntu-latest
     permissions:
       id-token: write             # PyPI trusted publishing
@@ -47,8 +48,11 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
   # A Sigstore signature for each file (<file>.sigstore.json), signed keylessly with this
-  # workflow's GitHub identity: no key to keep. Also in the dry run, so signing is tested.
+  # workflow's GitHub identity: no key to keep. Also in the dry run, so signing is tested,
+  # but not for a pull request from a fork: it gets no identity token, and Sigstore would
+  # wait for a browser login.
   sign:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -70,6 +74,8 @@ jobs:
   # Only after PyPI has it: the GitHub Release for the tag, with the files and their
   # signatures (what Scorecard's Signed-Releases looks for). The one job that can write, and
   # it runs no build code, checks nothing out and runs no commands of ours.
+  # If this job fails, use "Re-run failed jobs", not "Re-run all jobs": a new build would be
+  # refused by PyPI (the files are already there), and this job would be skipped again.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [publish, sign]
