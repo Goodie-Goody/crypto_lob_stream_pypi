@@ -10,14 +10,16 @@ which used the same depth and trade rules.
 | Issue | Markets | Second recording | Window (UTC) |
 |---|---|---|---|
 | #23 | Binance and Bybit perpetuals, BTC, ETH, SOL | CryptoHFTData | 18 Dec 00:00 to 24 Dec 00:00 2026 (6 days) |
-| #23 | OKX perpetuals, BTC, ETH, SOL | Tardis.dev, if the trial window can be moved | the same 6 days |
+| #23 | OKX perpetuals, BTC, ETH, SOL | Tardis.dev's free first-of-month data | 1 Jan 2027, then the 1st of each month |
 | #24 | Kraken, BTC, ETH, SOL | CryptoHFTData | the same 6 days |
-| #24 | Coinbase, BTC, ETH, SOL | Tardis.dev, if the trial window can be moved | the same 6 days |
+| #24 | Coinbase, BTC, ETH, SOL | Tardis.dev's free first-of-month data | 1 Jan 2027, then the 1st of each month |
 
 18 Dec is the first full day after Bybit's depth and funding fix and Kraken's move to 100 levels
-(both 17 Dec). If Tardis can't move the window, OKX perpetuals and Coinbase stay uncompared and the
-cards say so: our dataset has no data from 31 Oct to 6 Dec 2026, so the trial's current window
-(1-10 Nov) has nothing to compare against.
+(both 17 Dec). Tardis.dev makes the first day of each month free for every exchange and data type, so
+OKX perpetuals and Coinbase are compared on 1 January 2027 first, then on the 1st of each month after
+it. Each new day is added to that series' result, and the cards say how many days it rests on. Our
+recorder isn't updated or restarted on those days. (The trial's own window, 1-10 Nov 2026, falls in a
+stretch with no data of ours, 31 Oct to 6 Dec, and can't be moved.)
 
 **Before computing anything:** list every known incident in our recording in the window (restarts,
 deploys, outages) from `coverage` and `connections`, and add the list here.
